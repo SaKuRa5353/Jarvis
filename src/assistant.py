@@ -13,21 +13,17 @@ import re
 import threading
 import time
 import traceback
+from collections.abc import Callable
 
-from config import CONVERSATION_TIMEOUT_SEC
+from config import CONVERSATION_TIMEOUT_SEC, USE_TTS
 from src.audio import Microphone, MicrophoneError
+from src.brief_scheduler import check_and_dispatch_briefs
 from src.commands import LLM_MARKER, REJECTED_MARKER, plan_command
 from src.fuzzy import correct
 from src.llm import JarvisLLM
 from src.logger import get_logger
 from src.metrics import metrics
-from src.tts import (
-    SentenceSpeaker,
-    _get_voice,
-    speak,
-    speak_phrase,
-    stop_speaking,
-)
+from src.tts_piper import init_tts, shutdown_tts, speak, speak_phrase, stop_speaking
 from src.vad import SpeechRecorder
 from src.wakeword import WakewordDetector
 from src.window_context import get_window_context
@@ -45,7 +41,11 @@ def _is_false_positive(text: str) -> bool:
 # ──────────────────── РАЗМЫШЛЕНИЕ И ВЫДАЧА ────────────────────
 
 
-def _plan_reply(text: str, llm: JarvisLLM, plan_command_func):
+def _plan_reply(
+    text: str,
+    llm: JarvisLLM,
+    plan_command_func: Callable,
+) -> tuple[str, str, Callable | None, str | None] | None:
     """Размышление над репликой: фильтр, fuzzy-correct, поиск по правилам.
 
     Возвращает (corrected, response, action, phrase_key) или None,
@@ -57,15 +57,78 @@ def _plan_reply(text: str, llm: JarvisLLM, plan_command_func):
 
     corrected = correct(text)
     if corrected != text:
-        logger.info("🔧 ИИ исправил: %r → %r", text, corrected)
+        logger.debug("🔧 ИИ исправил: %r → %r", text, corrected)
 
     response, action, phrase_key = plan_command_func(corrected, llm)
     return corrected, response, action, phrase_key
 
 
-def _run_plan(response, action, phrase_key, detector, _speak_fn):
+def _run_plan(
+    response: str | None,
+    action: Callable | None,
+    phrase_key: str | None,
+    detector: WakewordDetector,
+    _speak_fn: Callable,
+    recorder: SpeechRecorder | None = None,
+    mic: "Microphone | None" = None,
+) -> None:
     """Исполняет готовый план: реплика + действие."""
     if response is None and action is None:
+        return
+
+    # Специальный кейс: био-вопрос через GUI IPC — озвучиваем вопрос,
+    # ставим ввод на паузу (не останавливаем RawInputStream), ждём ответа в GUI,
+    # гарантированно возобновляем обработку и чистим буферы.
+    if isinstance(action, tuple) and action and action[0] == "__BIO_GUI_IPC__":
+        _, question = action
+        # 1. Озвучиваем вопрос
+        _speak_fn(detector, response, phrase_key)
+
+        # 2. Пауза ввода: перестаём раздавать блоки подписчикам (защита от эха).
+        # RawInputStream продолжает работать, reader thread жив — это быстро и безопасно.
+        from src.audio import pause_input, resume_input
+        pause_input()
+
+        # 3. Синхронный GUI IPC (блокирующий; окно может висеть долго).
+        # Ограничиваем общее время ожидания, чтобы не зависнуть навсегда.
+        try:
+            from src.commands import study
+            result = study.run_bio_gui_sync(question)
+            if result.get("status") == "ok":
+                logger.info("✅ Био-ответ сохранён: %s", result.get("detail", ""))
+            elif result.get("status") == "cancelled":
+                logger.info("❌ Био-диалог отменён пользователем: %s", result.get("detail", ""))
+            else:
+                logger.error("⚠️ Ошибка био-GUI: %s", result.get("detail", ""))
+        finally:
+            try:
+                if mic is not None:
+                    try:
+                        mic.drain()
+                    except Exception:
+                        # Очищаем очереди потребителей отдельно: после bio-GUI
+                        # следующим может быть режим диалога, до wait().drain().
+                        logger.error(
+                            "⚠️ Не удалось очистить общий аудиобуфер после био-диалога; "
+                            "повторяю очистку очередей распознавания"
+                        )
+                        for subscriber in (
+                            getattr(detector, "sub", None),
+                            getattr(recorder, "sub", None),
+                        ):
+                            drain = getattr(subscriber, "drain", None)
+                            if drain is None:
+                                continue
+                            try:
+                                drain()
+                            except Exception:
+                                logger.error(
+                                    "⚠️ Не удалось очистить очередь распознавания "
+                                    "после био-диалога"
+                                )
+            finally:
+                # Вход возобновляется даже при ошибке общей или резервной очистки.
+                resume_input()
         return
 
     if response is not None:
@@ -77,7 +140,11 @@ def _run_plan(response, action, phrase_key, detector, _speak_fn):
             logger.error("[action error] %s", e)
 
 
-def _speak_llm_answer(ask: "_AskHandle", detector, _speak_fn):
+def _speak_llm_answer(
+    ask: "_AskHandle",
+    detector: WakewordDetector,
+    _speak_fn: Callable,
+) -> None:
     """Озвучивает результат LLM-запроса (handle завершён или брошен).
 
     Длинные ответы уже озвучены стримингом — остаётся хвост (finish).
@@ -105,11 +172,13 @@ def _process_command(
     text: str,
     llm: JarvisLLM,
     detector: WakewordDetector,
-    plan_command_func,
-    _ask_fn,
-    _speak_fn,
-    _get_window_ctx,
-):
+    plan_command_func: Callable,
+    _ask_fn: Callable,
+    _speak_fn: Callable,
+    _get_window_ctx: Callable,
+    recorder: SpeechRecorder | None = None,
+    mic: "Microphone | None" = None,
+) -> None:
     """Обрабатывает одну команду: правила → LLM → ответ."""
     plan = _plan_reply(text, llm, plan_command_func)
     if plan is None:
@@ -124,22 +193,24 @@ def _process_command(
         logger.info("🤔 Думаю (LLM)...")
         context = _get_window_ctx()
         if context:
-            logger.info("📎 %s", context)
+            logger.debug("📎 %s", context)
         # Запрос стартует сразу; фраза «Секунду» играет параллельно ему.
-        ask = _ask_fn(llm, detector, corrected, context, thinking_phrase="llm_thinking")
+        ask = _ask_fn(llm, detector, corrected, context)
         _speak_llm_answer(ask, detector, _speak_fn)
         return
 
-    _run_plan(response, action, phrase_key, detector, _speak_fn)
+    _run_plan(response, action, phrase_key, detector, _speak_fn, recorder, mic)
 
 
 def _process_tail_command(
     text: str,
     llm: JarvisLLM,
     detector: WakewordDetector,
-    plan_command_func,
-    _get_window_ctx,
-):
+    plan_command_func: Callable,
+    _get_window_ctx: Callable,
+    recorder: SpeechRecorder | None = None,
+    mic: "Microphone | None" = None,
+) -> None:
     """Команда, сказанная вместе с обращением («Джарвис, открой код»).
 
     Правила и LLM-запрос стартуют немедленно и идут параллельно
@@ -147,7 +218,7 @@ def _process_tail_command(
     """
     box: dict = {}
 
-    def _think():
+    def _think() -> None:
         try:
             plan = _plan_reply(text, llm, plan_command_func)
             if plan is None:
@@ -156,7 +227,7 @@ def _process_tail_command(
             if response == LLM_MARKER:
                 context = _get_window_ctx()
                 if context:
-                    logger.info("📎 %s", context)
+                    logger.debug("📎 %s", context)
                 logger.info("🤔 Думаю (LLM)...")
                 box["ask"] = _AskHandle(llm, corrected, context)
             box["plan"] = plan
@@ -182,18 +253,17 @@ def _process_tail_command(
         if ask is None:
             return
         # LLM ещё думает после приветствия — заполняем паузу фразой.
-        if not ask.done:
-            speak_phrase("llm_thinking")
         if detector.wait_or_done(lambda: ask.done, timeout=30.0):
             logger.info("🛑 LLM прервана — начинаем заново")
             ask.cancelled.set()
             ask.abandoned = True
-            ask.stop_audio()
+            ask.stop_audio()      # гасит SentenceSpeaker (Silero/mpv)
+            stop_speaking()       # гасит Piper TTS (barge-in)
             return
         _speak_llm_answer(ask, detector, _speak_with_interrupt)
         return
 
-    _run_plan(response, action, phrase_key, detector, _speak_with_interrupt)
+    _run_plan(response, action, phrase_key, detector, _speak_with_interrupt, recorder, mic)
 
 
 # ──────────────────── LLM-ЗАПРОСЫ ────────────────────
@@ -212,13 +282,11 @@ class _AskHandle:
         self._error: Exception | None = None
         self.done = False
         self.abandoned = False  # прерван по wakeword — озвучку погасить
-        # Отмена для LLM-потока: без него брошенный запрос доживал до
-        # _run_tool() и выполнял действие через несколько секунд ПОСЛЕ
-        # прерывания (в логе 23:03 так заблокировался экран).
         self.cancelled = threading.Event()
+        from src.tts import SentenceSpeaker
         self.speaker = SentenceSpeaker()
 
-        def _do_ask():
+        def _do_ask() -> None:
             try:
                 self._answer = llm.ask(
                     text,
@@ -241,7 +309,7 @@ class _AskHandle:
             return None
         return self._answer
 
-    def stop_audio(self):
+    def stop_audio(self) -> None:
         """Гасит стриминговую озвучку (прерывание по wakeword)."""
         self.speaker.stop()
 
@@ -260,13 +328,11 @@ def _ask_with_interrupt(
     которого уже погасили).
     """
     ask = _AskHandle(llm, text, context)
-    if thinking_phrase:
-        speak_phrase(thinking_phrase)
-
     if detector.wait_or_done(lambda: ask.done, timeout=30.0):
         logger.info("🛑 LLM прервана — начинаем заново")
         ask.cancelled.set()   # сначала отмена, потом гасим звук
-        ask.stop_audio()
+        ask.stop_audio()      # гасит SentenceSpeaker (Silero/mpv)
+        stop_speaking()       # гасит Piper TTS (barge-in)
         ask.abandoned = True
     return ask
 
@@ -280,9 +346,6 @@ def _ask_no_interrupt(
 ) -> "_AskHandle":
     """LLM-запрос без прерывания (для режима диалога). Фраза — параллельно."""
     ask = _AskHandle(llm, text, context)
-    if thinking_phrase:
-        speak_phrase(thinking_phrase)
-    
     # Ждём максимум 30 секунд. Если LLM завис, помечаем как ошибку и идём дальше.
     ask.thread.join(timeout=30.0)
     if ask.thread.is_alive():
@@ -297,42 +360,79 @@ def _ask_no_interrupt(
 # ──────────────────── ОЗВУЧКА ────────────────────
 
 
-def _speak_with_interrupt(detector: WakewordDetector, text: str, phrase_key: str | None = None):
-    """Говорит текст, но если услышит 'Джарвис' — прерывает."""
-    tts_thread = threading.Thread(target=speak, args=(text, phrase_key), daemon=True)
-    tts_thread.start()
+def _speak_with_interrupt(
+    detector: WakewordDetector,
+    text: str,
+    phrase_key: str | None = None,
+) -> None:
+    """Говорит текст через Piper, но если услышит 'Джарвис' — физически прерывает.
+
+    Barge-in: микрофон НЕ ставится на паузу во время Piper TTS,
+    поэтому wakeword-детектор продолжает работать. При обнаружении
+    'Джарвис' вызывается stop_speaking(), который терминирует
+    процесс Piper и abort-ит аудио-поток.
+    """
+    done_event = threading.Event()
+
+    def _on_complete(_success: bool) -> None:
+        done_event.set()
+
+    speak(text, phrase_key, callback=_on_complete)
+
+    if not USE_TTS:
+        # TTS полностью отключён: callback не будет вызван — не ждём события,
+        # ассистент сразу продолжает работу без звука.
+        return
 
     interrupted = detector.wait_or_done(
-        lambda: not tts_thread.is_alive(),
-        timeout=30.0,
+        done_event.is_set,
+        timeout=60.0,
     )
 
     if interrupted:
         stop_speaking()
+        done_event.wait(timeout=3.0)  # ждём, пока worker обработает отмену
         logger.info("🛑 TTS прерван — начинаем заново")
-        tts_thread.join(timeout=1.0)  # Ждём 1 сек ТОЛЬКО для корректного завершения после остановки
-    else:
-        tts_thread.join()  # Если не прерван, ждём полного окончания речи (без таймаута!)
+        detector.sub.drain()  # чистим хвост эха, чтобы не распознать себя
 
 
-def _speak_no_interrupt(_detector: WakewordDetector, text: str, phrase_key: str | None = None):
-    """Говорит текст без прерывания (для режима диалога, где один читатель ww_sub)."""
-    speak(text, phrase_key)
+def _speak_no_interrupt(
+    _detector: WakewordDetector,
+    text: str,
+    phrase_key: str | None = None,
+) -> None:
+    """Говорит текст без прерывания (для режима диалога, где один читатель ww_sub).
+
+    Блокирует до завершения Piper TTS, чтобы следующий чанк
+    не начался, пока предыдущий ещё звучит.
+    """
+    done_event = threading.Event()
+
+    def _on_complete(_success: bool) -> None:
+        done_event.set()
+
+    speak(text, phrase_key, callback=_on_complete)
+
+    if not USE_TTS:
+        # Piper отключён: speak() не вызывает callback — ждать нечего.
+        return
+    done_event.wait(timeout=60.0)
 
 
 # ──────────────────── РЕЖИМ ДИАЛОГА ────────────────────
 
 
 def _run_conversation(
-    llm,
-    detector,
-    recorder,
-    plan_command_func,
-):
+    llm: JarvisLLM,
+    detector: WakewordDetector,
+    recorder: SpeechRecorder,
+    plan_command_func: Callable,
+    mic: "Microphone | None" = None,
+) -> bool:
     """Режим диалога: 15 сек без «Джарвис».
 
     Слушает фразы через wakeword-детектор. Если видит wakeword —
-    прерывает диалог. Если видит команду — обрабатывает.
+    прерывает диалог. Если видит команда — обрабатывает.
 
     ВАЖНО: используем версии без прерывания (_speak_no_interrupt /
     _ask_no_interrupt), чтобы не создавать второй читатель на ww_sub —
@@ -345,9 +445,12 @@ def _run_conversation(
         # Ждём следующую фразу через phrases() — он использует VAD-гейт
         interrupted = False
         for text in detector.phrases(deadline=deadline):
-            # Если это wakeword — прерываем диалог
+            # Если это wakeword — прерываем диалог и физически
+            # останавливаем фоновую Piper-озвучку (barge-in).
             if detector.is_match(text):
                 logger.info("🎯 Wakeword в диалоге — выход")
+                stop_speaking()
+                detector.sub.drain()
                 interrupted = True
                 break
 
@@ -356,6 +459,8 @@ def _run_conversation(
                 text, llm, detector, plan_command_func,
                 _ask_no_interrupt, _speak_no_interrupt,
                 get_window_context,
+                recorder,
+                mic,
             )
 
         if interrupted:
@@ -368,7 +473,7 @@ def _run_conversation(
 # ──────────────────── ГЛАВНЫЙ ЦИКЛ ────────────────────
 
 
-def _warmup_llm(llm: JarvisLLM):
+def _warmup_llm(llm: JarvisLLM) -> None:
     """Прогревает модель без записи в историю."""
     logger.info("Прогреваю LLM...")
     try:
@@ -381,7 +486,14 @@ def _warmup_llm(llm: JarvisLLM):
         logger.warning("[LLM] прогрев не удался: %s", e)
 
 
-def run():
+def _check_briefs() -> None:
+    """Check and dispatch scheduled briefs (non-blocking, once per day)."""
+    # Use speak() which has signature (text, phrase_key=None, callback=None)
+    # compatible with TtsSpeakFunc = Callable[[str, object], None]
+    check_and_dispatch_briefs(speak)
+
+
+def run() -> None:
     # ── Ядро ──
     llm = JarvisLLM()
     mic = Microphone()
@@ -394,9 +506,12 @@ def run():
     recorder = SpeechRecorder(vad_sub)
 
     # ── Прогрев ──
-    logger.info("Прогреваю TTS...")
-    _get_voice()
-    logger.info("TTS готов")
+    if USE_TTS:
+        logger.info("Прогреваю TTS (Piper)...")
+        init_tts()
+        logger.info("TTS готов")
+    else:
+        logger.info("TTS отключён (USE_TTS=0) — headless-режим, без синтеза речи")
 
     _warmup_llm(llm)
 
@@ -404,15 +519,19 @@ def run():
     logger.info("         ДЖАРВИС ЗАПУЩЕН")
     logger.info("=" * 50)
 
+    # Check briefs on startup (non-blocking)
+    _check_briefs()
+
     # Отчёт метрик при любом выходе из процесса (в т.ч. SIGTERM, SystemExit).
-    # reset=False: KeyboardInterrupt в main.py уже мог напечатать отчёт,
-    # а повторная печать очищенного реестра ничего не даёт.
     atexit.register(lambda: metrics.log_report(reset=False))
 
     # ── Главный цикл ──
     with mic:
         while True:
             try:
+                # Check briefs periodically (non-blocking, O(1))
+                _check_briefs()
+
                 # 1. Ждём обращения
                 wake_text = detector.wait()
 
@@ -423,14 +542,17 @@ def run():
                 command_text = re.sub(r'^\s*джарвис[,\s]*', '', raw_command, flags=re.IGNORECASE).strip()
 
                 if command_text:
-                    logger.info("🗣️ Команда из хвоста wakeword: %s", command_text)
+                    logger.info("🗣️ Получена команда после wakeword")
+                    logger.debug("🗣️ Команда из хвоста wakeword: %s", command_text)
                     _process_tail_command(
                         command_text, llm, detector, plan_command,
                         get_window_context,
+                        recorder,
+                        mic,
                     )
                 else:
-                    # 3. Приветствие, затем запись + распознавание (VAD + STT)
-                    speak_phrase("welcome")
+                    # 3. Приветствие УБРАНО — говорим только когда есть команда
+                    # speak_phrase("welcome")
                     audio, text = recorder.record()
                     if not text:
                         continue
@@ -440,13 +562,14 @@ def run():
                         text, llm, detector, plan_command,
                         _ask_with_interrupt, _speak_with_interrupt,
                         get_window_context,
+                        recorder,
+                        mic,
                     )
 
                 # 5. Режим диалога — слушаем следующие 15 сек без «Джарвис».
-                #    Фраза-подтверждение не играется: команду уже озвучил
-                #    _process_command, а после LLM-ответа реплика и так есть.
                 _run_conversation(
                     llm, detector, recorder, plan_command,
+                    mic,
                 )
 
             except MicrophoneError as e:
@@ -460,3 +583,5 @@ def run():
             except Exception:
                 logger.error("⚠️ Ошибка цикла: %s", traceback.format_exc())
                 time.sleep(1)
+
+    shutdown_tts()

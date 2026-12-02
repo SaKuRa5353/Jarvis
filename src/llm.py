@@ -1,4 +1,5 @@
-"""LLM через локальный Ollama. История хранится только в текущей сессии.
+"""LLM через локальный Ollama. История диалога персистентна: хранится
+в data/llm_history.json и восстанавливается после перезапуска процесса.
 
 Поддерживает function calling (tools): модель выбирает функцию и
 аргументы, выполняет их Python по белым спискам (src/llm_tools.py).
@@ -11,10 +12,15 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
+from src.crypto import get_age_encryptor
 
 from openai import (
     APIConnectionError,
@@ -45,6 +51,10 @@ from src.metrics import timed
 
 logger = get_logger("llm")
 
+# ── Персистентность истории диалога ──
+# Файл рядом с проектом: <корень>/data/llm_history.json
+HISTORY_PATH = Path(__file__).resolve().parent.parent / "data" / "llm_history.json"
+
 # Ответы-пустышки: не добавляем их в историю, чтобы модель не копировала
 # собственную ошибку из контекста. Значение — ключ готовой фразы, которой
 # ассистент заменит синтез.
@@ -56,7 +66,6 @@ JUNK_ANSWERS = {
 LLM_RETRY_ATTEMPTS = 3
 LLM_RETRY_BASE_DELAY = 0.5
 
-
 class LLMRequestCancelled(Exception):
     """Запрос LLM отменён до завершения (cancel установлен).
 
@@ -65,7 +74,6 @@ class LLMRequestCancelled(Exception):
     после отмены tool не выполняется и новый запрос не запускается.
     """
 
-
 def _is_word_char(ch: str) -> bool:
     """Символ считается «словным» в смысле границы слова (как в ``\\b`` ре).
 
@@ -73,7 +81,6 @@ def _is_word_char(ch: str) -> bool:
     Нужен, чтобы корректно определять границу слова перед ``calculate``.
     """
     return ch.isalnum() or ch == "_"
-
 
 class _ToolTextFilter:
     """Потоковый фильтр служебного ``calculate(...)`` в стриминге TTS.
@@ -185,6 +192,7 @@ class _ToolTextFilter:
         else:
             out.append(ch)
             self._last_char = ch
+
     def _handle_in_tool(self, ch: str) -> None:
         """Обработка символа внутри подтверждённой служебной конструкции.
 
@@ -212,7 +220,7 @@ class _ToolTextFilter:
                     self._state = "normal"
                     self._last_char = ch
         else:
-            # Внутри строки — ищем закрывающую кавычу (учитывая экранирование)
+            # Внутри строки — ищем закрывающую кавычку (учитывая экранирование)
             if ch == self._string_quote:
                 self._string_quote = None
 
@@ -230,13 +238,10 @@ def _is_retryable_error(error: Exception) -> bool:
         return error.status_code in {408, 429} or error.status_code >= 500
     return False
 
-
 def junk_phrase(answer: str) -> str | None:
     """Ключ готовой фразы, если ответ — мусор, иначе None."""
     key = answer.lower().strip().rstrip(".,!?;:")
     return JUNK_ANSWERS.get(key)
-
-
 
 class JarvisLLM:
     def __init__(self, model: str = LLM_MODEL) -> None:
@@ -247,9 +252,74 @@ class JarvisLLM:
         )
         self.model = model
         self.history: list[dict] = []
+        self._load_history()
+
+    def _load_history(self) -> None:
+        """Восстанавливает историю диалога после перезапуска процесса.
+
+        Читает зашифрованный файл (.age); если его нет — открытый JSON
+        (совместимость со старыми версиями).
+        """
+        encrypted = HISTORY_PATH.with_suffix(HISTORY_PATH.suffix + ".age")
+        try:
+            if encrypted.exists():
+                raw = get_age_encryptor().decrypt_to_string(encrypted)
+            elif HISTORY_PATH.exists():
+                raw = HISTORY_PATH.read_text(encoding="utf-8")
+            else:
+                return
+            data = json.loads(raw)
+            if isinstance(data, list):
+                self.history = [
+                    m
+                    for m in data
+                    if isinstance(m, dict)
+                    and m.get("role") in ("user", "assistant")
+                    and isinstance(m.get("content"), str)
+                ][-MAX_HISTORY_MESSAGES:]
+                logger.info(
+                    "[LLM] история восстановлена: %d сообщений (%s)",
+                    len(self.history),
+                    encrypted.name if encrypted.exists() else HISTORY_PATH.name,
+                )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            logger.warning("[LLM] не удалось загрузить историю: %s", exc)
+            self.history = []
+
+    def _save_history(self) -> None:
+        """Шифрует историю age-ключом; сбой записи не ломает диалог.
+
+        Открытый текст живёт только во временном файле между записью и
+        шифрованием; на диске остаётся исключительно .age.
+        """
+        tmp: Path | None = None
+        try:
+            HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".json", delete=False,
+                dir=HISTORY_PATH.parent, encoding="utf-8",
+            ) as f:
+                json.dump(self.history, f, ensure_ascii=False, indent=1)
+                tmp = Path(f.name)
+            encrypted = HISTORY_PATH.with_suffix(HISTORY_PATH.suffix + ".age")
+            get_age_encryptor().encrypt_file(tmp, encrypted)
+            tmp = None  # encrypt_file удалил вход
+            # Старый открытый файл (до миграции) больше не нужен
+            HISTORY_PATH.unlink(missing_ok=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            logger.warning("[LLM] не удалось сохранить историю: %s", exc)
+        finally:
+            if tmp is not None:
+                # Гарантия: открытый текст не остаётся на диске при любом сбое
+                tmp.unlink(missing_ok=True)
 
     def clear_history(self) -> None:
         self.history = []
+        try:
+            HISTORY_PATH.with_suffix(HISTORY_PATH.suffix + ".age").unlink(missing_ok=True)
+            HISTORY_PATH.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("[LLM] не удалось удалить файл истории: %s", exc)
 
     def _trim_history(self) -> None:
         if len(self.history) > MAX_HISTORY_MESSAGES:
@@ -350,7 +420,6 @@ class JarvisLLM:
 
         # tools передаются всегда → фактический лимит LLM_TOOLS_MAX_TOKENS.
         # LLM_MAX_TOKENS применяется, только если tools отключат.
-        # (До quick wins LLM_MAX_TOKENS не использовался вовсе.)
         if TOOLS:
             max_tokens = (
                 LLM_THINKING_MAX_TOKENS if LLM_THINKING else LLM_TOOLS_MAX_TOKENS
@@ -619,3 +688,4 @@ class JarvisLLM:
         self.history.append({"role": "user", "content": text})
         self.history.append({"role": "assistant", "content": answer})
         self._trim_history()
+        self._save_history()

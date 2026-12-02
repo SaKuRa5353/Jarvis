@@ -29,6 +29,25 @@ def _env_int(name: str, default: int) -> int:
         print(f"[config] {name}={raw!r} — не число, беру {default}")
         return default
 
+
+def _env_bool(name: str, default: bool) -> bool:
+    """Логическое из окружения; при мусоре — default с предупреждением.
+
+    True:  1/true/yes/on  (без учёта регистра и пробелов);
+    False: 0/false/no/off (без учёта регистра и пробелов);
+    другое/пустое/не задано — default.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    v = raw.strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if v in ("0", "false", "no", "off"):
+        return False
+    print(f"[config] {name}={raw!r} — не распознано, беру {default}")
+    return default
+
 # ──────────────────────── АУДИО ────────────────────────
 # Единый микрофон на весь цикл ассистента.
 # Один InputStream -> буфер -> потребители (wakeword / VAD).
@@ -66,11 +85,18 @@ WAKE_WORDS = (
 # ──────────────────────── VAD ────────────────────────
 
 VAD_FRAME = 512                     # 32 мс при 16 kHz
-VAD_SPEECH_THRESHOLD = 0.5
-VAD_SILENCE_THRESHOLD = 0.4
+VAD_SPEECH_THRESHOLD = float(os.getenv("JARVIS_VAD_SPEECH_THRESHOLD", "0.4"))
+VAD_SILENCE_THRESHOLD = 0.3
 VAD_MIN_SILENCE_SEC = 0.8
 VAD_MAX_RECORD_SEC = 6
 VAD_MIN_SPEECH_SEC = 0.3
+
+# ──────────────────────── МИКРОФОН ────────────────────────
+
+# Программный усилитель (умножает int16 перед отдачей всем потребителям).
+# Полезен, если железо не даёт достаточное усиление.
+# Значение 1.0 = без изменений. Пример: 5.0 = 20× в амплитуде (~26 дБ).
+MIC_GAIN = float(os.getenv("JARVIS_MIC_GAIN", "1.0"))
 
 # ──────────────────────── WAKEWORD VAD-GATE ────────────────────────
 # В тишине работает только дешёвый Silero VAD; тяжёлый Vosk включается
@@ -81,6 +107,13 @@ WW_PREROLL_SEC = 0.4
 WW_MAX_UTTERANCE_SEC = 8.0          # длиннее — принудительный FinalResult
 
 # ──────────────────────── TTS ────────────────────────
+
+# Вкл/выкл синтез речи (Piper). Читаем из переменной окружения USE_TTS
+# (можно задать в .env): 1/true/yes/on -> True; 0/false/no/off -> False;
+# не задано или нераспознано -> False (безопасный headless-дефолт).
+# При выключенном TTS воркер не стартует и аудиозависимости
+# (sounddevice, numpy) не импортируются — режим для CI/сервера без звуковой карты.
+USE_TTS = _env_bool("USE_TTS", False)
 
 SILERO_MODEL = "v5_ru"
 SILERO_SPEAKER = "eugene"
@@ -137,7 +170,7 @@ LLM_THINKING_MAX_TOKENS = 512
 LLM_TEMPERATURE = 0.3
 LLM_NUM_THREADS = 8
 LLM_TIMEOUT_SEC = 30
-MAX_HISTORY_MESSAGES = 6    # хранится только в памяти текущей сессии
+MAX_HISTORY_MESSAGES = 6          # лимит сообщений в контексте (и в файле истории)
 LLM_TOOLS_HINT = (
     "Если просят что-то открыть, запустить, найти или изменить — "
     "вызови подходящую функцию (tool). Для точного математического "
@@ -175,7 +208,6 @@ LLM_SYSTEM_PROMPT = (
     "«дбвщта» → «Не расслышал»."
 )
 
-
 # ──────────────────────── ЛОГИРОВАНИЕ ────────────────────────
 # Файл: logs/jarvis.log. Ротация по РАЗМЕРУ (предсказуемо на диске),
 # уровень файла JARVIS_FILE_LOG_LEVEL, консоль JARVIS_LOG_LEVEL.
@@ -197,12 +229,13 @@ CONFIRM_SOUND = os.getenv("JARVIS_CONFIRM_SOUND", "voice").lower()
 EARCON_TAIL_SEC = 0.03              # пауза после короткого звука (эхо-хвост)
 
 # ──────────────────────── ИСТОРИЯ ДИАЛОГА ────────────────────────
-# Заготовка для персиста (QW4). Сам персист включается отдельно.
-
+# Персистентность истории LLM: файл хранит пары user/assistant и
+# восстанавливается при старте процесса. Очистка — clear_history()
+# (голосовая команда «забудь всё»).
 HISTORY_DIR = Path(os.getenv("JARVIS_HISTORY_DIR", "data/history"))
-HISTORY_ENABLED = os.getenv("JARVIS_HISTORY_ENABLED", "0") == "1"
-HISTORY_RESTORE_TURNS = 6
-
+LLM_HISTORY_PATH = Path(os.getenv(
+    "JARVIS_LLM_HISTORY_PATH", str(HISTORY_DIR / "llm_history.json")
+))
 
 # ──────────────────────── FUZZY (математическое ядро) ────────────────────────
 FUZZY_THRESHOLD = 0.70          # прежний порог, пока не подобран по ROC (T10)
@@ -228,3 +261,32 @@ WAKEWORD_MODE = "text"          # "text" | "dtw"; по умолчанию пре
 WAKEWORD_DTW_THRESHOLD = 0.35   # максимальное нормированное DTW-расстояние
 WAKEWORD_DTW_WINDOW = 5         # окно Сако-Чибуры для выравнивания
 DATA_WAKEWORD_DIR = Path("data/wakeword")   # эталоны MFCC для DTW-режима
+
+# ──────────────────────── PETRSU ────────────────────────
+PETRSU_LOGIN: str = os.getenv("PETRSU_LOGIN", "")
+PETRSU_PASSWORD: str = os.getenv("PETRSU_PASSWORD", "")
+
+# ──────────────────────── PATHS ────────────────────────
+OBSIDIAN_VAULT_PATH: str = os.getenv("OBSIDIAN_VAULT_PATH", str(Path.home() / "Obsidian" / "Study"))
+BIO_ROOT: str = os.getenv("BIO_ROOT", "/mnt/hdd_storage/УЧЁБА/Биография")
+STUDY_CORE_ROOT: str = os.getenv("STUDY_CORE_ROOT", str(Path.home() / ".local/share/study-core"))
+
+# ──────────────────────── MODELS ────────────────────────
+PIPER_MODEL_PATH: str = os.getenv("PIPER_MODEL_PATH", str(Path(__file__).parent / "models" / "ru_RU-jarvis-medium.onnx"))
+PIPER_CONFIG_PATH: str = os.getenv("PIPER_CONFIG_PATH", str(Path(__file__).parent / "models" / "ru_RU-jarvis-medium.onnx.json"))
+WHISPER_MODEL_PATH: str = os.getenv("WHISPER_MODEL_PATH", str(Path.home() / ".local/share/jarvis/whisper/ggml-base.bin"))
+
+# ──────────────────────── CACHE ────────────────────────
+JARVIS_CACHE_DIR: str = os.getenv("JARVIS_CACHE_DIR", str(Path.home() / ".cache/jarvis"))
+SCHEDULE_CACHE_TTL_HOURS: int = int(os.getenv("SCHEDULE_CACHE_TTL_HOURS", "24"))
+
+# ──────────────────────── AGE ENCRYPTION ────────────────────────
+AGE_KEY_PATH: str = os.getenv("AGE_KEY_PATH", str(Path.home() / ".local/share/jarvis/age.key"))
+
+# ──────────────────────── MODE ────────────────────────
+JARVIS_MODE: str = os.getenv("JARVIS_MODE", "study")  # study | work | rest
+
+# ──────────────────────── BRIEF ────────────────────────
+BRIEF_MORNING_HOUR: int = int(os.getenv("BRIEF_MORNING_HOUR", "7"))
+BRIEF_EVENING_HOUR: int = int(os.getenv("BRIEF_EVENING_HOUR", "20"))
+BRIEF_ADAPTIVE: bool = os.getenv("BRIEF_ADAPTIVE", "true").lower() == "true"

@@ -19,8 +19,12 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
         if stream.getnchannels() != 1 or stream.getsampwidth() != 2:
             raise ValueError(f"{path}: нужен моно WAV PCM int16")
         rate = stream.getframerate()
-        audio = np.frombuffer(stream.readframes(stream.getnframes()), dtype=np.int16).copy()
-    return audio, rate
+        raw = np.frombuffer(stream.readframes(stream.getnframes()), dtype=np.int16)
+    # Resample to 16 kHz: Faster-Whisper expects 16 kHz mono input.
+    if rate != 16000:
+        n_out = int(len(raw) * 16000 / rate)
+        raw = np.interp(np.linspace(0, len(raw), n_out), np.arange(len(raw)), raw.astype(np.float32))
+    return raw.astype(np.int16), 16000
 
 
 def _edit_counts(reference: list[str], hypothesis: list[str]) -> tuple[int, int, int, int]:
@@ -67,15 +71,21 @@ def _recognize_vosk(audio: np.ndarray, sample_rate: int) -> str:
     return text_of(recognizer.FinalResult())
 
 
+def _recognize_faster(audio: np.ndarray, sample_rate: int) -> str:
+    from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+
+    model = WhisperModel("tiny", device="cpu", compute_type="int8")
+    segments, info = model.transcribe(audio / 32768.0, language="ru", beam_size=5)
+    return " ".join(segment.text for segment in segments).strip()
+
+
 def _recognize(backend: str, audio: np.ndarray, sample_rate: int, expected: str) -> str:
     if backend == "synthetic":
         return expected
     if backend == "vosk":
         return _recognize_vosk(audio, sample_rate)
-    if backend == "sherpa":
-        raise RuntimeError("backend sherpa требует отдельной конфигурации модели")
     if backend == "faster":
-        raise RuntimeError("backend faster требует отдельной конфигурации модели")
+        return _recognize_faster(audio, sample_rate)
     raise ValueError(f"неизвестный backend: {backend}")
 
 
@@ -158,7 +168,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--golden", type=Path)
-    parser.add_argument("--backends", default="vosk", help="vosk,sherpa,faster")
+    parser.add_argument("--backends", default="vosk", help="vosk,faster")
     parser.add_argument("--json", type=Path, default=Path("stt_results.json"))
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--self-test", action="store_true")

@@ -45,7 +45,7 @@ def list_input_devices() -> list[tuple[int, str, int, str]]:
     return out
 
 
-def _print_devices(devs: list[tuple[int, str, int]]) -> None:
+def _print_devices(devs: list[tuple[int, str, int, str]]) -> None:
     print("\nПригодные устройства ввода:\n")
     for idx, name, ch, hostapi in devs:
         print(f"  [{idx:>2}] {name}  ({ch} in, {hostapi})")

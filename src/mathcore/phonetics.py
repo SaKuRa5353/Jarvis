@@ -179,7 +179,7 @@ def phonetic_distance(
     w_del: float = DEFAULT_DEL,
     w_sub: float = DEFAULT_OTHER_SUB,
     w_tr: float = DEFAULT_TR,
-    sub_table: Mapping[frozenset[str], float] | None = None,
+    sub_table: Mapping[tuple[str, str], float] | None = None,
     band: int | None = None,
 ) -> float:
     """``d_фон(a, b) = d(phi(a), phi(b))``."""
@@ -197,7 +197,7 @@ def combined_distance(
     w_del: float = DEFAULT_DEL,
     w_sub: float = DEFAULT_OTHER_SUB,
     w_tr: float = DEFAULT_TR,
-    sub_table: Mapping[frozenset[str], float] | None = None,
+    sub_table: Mapping[tuple[str, str], float] | None = None,
     band: int | None = None,
 ) -> float:
     """``D(a, b) = lambda * d(a, b) + (1 - lambda) * d_фон(a, b)``, ``lambda in [0, 1]``.

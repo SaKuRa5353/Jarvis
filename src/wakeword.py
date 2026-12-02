@@ -5,9 +5,11 @@ KaldiRecognizer включается на речь и получает pre-roll 
 предыдущих кадров), чтобы первое слово не обрезалось.
 """
 
+import os
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from typing import Any
 
 from config import (
     SAMPLE_RATE,
@@ -25,6 +27,15 @@ from src.vosk_model import get_vosk_model, text_of
 
 logger = get_logger("wakeword")
 
+# Включается переменной окружения JARVIS_WAKE_DEBUG=1
+_WAKE_DEBUG = os.getenv("JARVIS_WAKE_DEBUG") == "1"
+
+
+def _wake_debug(msg: str) -> None:
+    """Вывод диагностики wakeword при JARVIS_WAKE_DEBUG=1."""
+    if _WAKE_DEBUG:
+        logger.info("[WAKE-DEBUG] %s", msg)
+
 
 class WakewordDetector:
     """Слушает подписку микрофона и ловит обращение 'Джарвис'."""
@@ -32,10 +43,10 @@ class WakewordDetector:
     def __init__(
         self,
         sub: Subscriber,
-        model=None,
+        model: Any | None = None,
         wake_words: tuple[str, ...] = WAKE_WORDS,
         sample_rate: int = SAMPLE_RATE,
-    ):
+    ) -> None:
         self.sub = sub
         self.model = model or get_vosk_model()
         self.wake_words = wake_words
@@ -68,6 +79,11 @@ class WakewordDetector:
         Тишину считает только Silero VAD. Как только prob > порога —
         включаем KaldiRecognizer, скармливаем ему pre-roll и дальше все
         кадры. После VAD_MIN_SILENCE_SEC тишины — FinalResult и yield.
+
+        Важно: Vosk внутри себя (Kaldi endpoint detector) может завершить
+        сегмент раньше, чем внешний VAD. Если AcceptWaveform() вернул True,
+        завершённый сегмент нужно забрать через Result() и сохранить до
+        конца фразы, иначе он потеряется.
         """
         frame = VAD_FRAME
         sps = self.sample_rate / frame  # кадров в секунду
@@ -80,6 +96,18 @@ class WakewordDetector:
         rec = None
         silence = 0
         frames = 0
+
+        # Собранные текстовые сегменты внутри одной VAD-фразы:
+        # завершённые через AcceptWaveform()==True + финальный хвост.
+        segments: list[str] = []
+
+        # Диагностика текущей фразы
+        phrase_recognizers_created = 0
+        phrase_frames_checked = 0
+        phrase_frames_above = 0
+        phrase_max_prob = 0.0
+        phrase_accept_true = 0
+        phrase_result_calls = 0
 
         while True:
             if should_stop is not None and should_stop():
@@ -97,19 +125,56 @@ class WakewordDetector:
             prob = self.vad.prob(chunk)
 
             if rec is None:
-                # ── Спи режим: только VAD ──
+                # ── Спящий режим: только VAD ──
                 pre_roll.append(audio)
                 if prob > VAD_SPEECH_THRESHOLD:
+                    _wake_debug(
+                        f"VAD start speech: prob={prob:.3f} > {VAD_SPEECH_THRESHOLD} "
+                        f"(pre_roll_frames={len(pre_roll)})"
+                    )
                     rec = self._new_recognizer()
+                    phrase_recognizers_created += 1
+                    segments = []
                     for old in pre_roll:
-                        rec.AcceptWaveform(old)
+                        if rec.AcceptWaveform(old):
+                            result_text = text_of(rec.Result())
+                            phrase_result_calls += 1
+                            phrase_accept_true += 1
+                            is_wake = any(w in result_text for w in self.wake_words)
+                            _wake_debug(
+                                f"pre-roll Result(): len={len(result_text)} "
+                                f"wakeword={is_wake}"
+                            )
+                            segments.append(result_text)
                     pre_roll.clear()
                     silence = 0
                     frames = 0
+
+                    # Сброс счётчиков фразы
+                    phrase_frames_checked = 0
+                    phrase_frames_above = 0
+                    phrase_max_prob = 0.0
+                    phrase_accept_true = 0
+                    phrase_result_calls = 0
                 continue
 
             # ── Бодрствующий режим: VAD + Vosk ──
-            rec.AcceptWaveform(audio)
+            phrase_frames_checked += 1
+            if prob > phrase_max_prob:
+                phrase_max_prob = prob
+            if prob > VAD_SPEECH_THRESHOLD:
+                phrase_frames_above += 1
+
+            if rec.AcceptWaveform(audio):
+                phrase_accept_true += 1
+                result_text = text_of(rec.Result())
+                phrase_result_calls += 1
+                is_wake = any(w in result_text for w in self.wake_words)
+                _wake_debug(
+                    f"Result(): len={len(result_text)} wakeword={is_wake}"
+                )
+                segments.append(result_text)
+
             frames += 1
             if prob > VAD_SPEECH_THRESHOLD:
                 silence = 0
@@ -117,10 +182,28 @@ class WakewordDetector:
                 silence += 1
 
             if silence >= min_silence or frames >= max_frames:
-                text = text_of(rec.FinalResult())
+                final_text = text_of(rec.FinalResult())
+                phrase_result_calls += 1
+                is_wake = any(w in final_text for w in self.wake_words)
+                _wake_debug(
+                    f"FinalResult(): len={len(final_text)} wakeword={is_wake}"
+                )
+                segments.append(final_text)
                 rec = None
+                text = " ".join(part for part in segments if part).strip()
+                _wake_debug(
+                    f"phrase end: frames_checked={phrase_frames_checked} "
+                    f"frames_above={phrase_frames_above} "
+                    f"max_prob={phrase_max_prob:.3f} "
+                    f"recognizers={phrase_recognizers_created} "
+                    f"accept_true={phrase_accept_true} "
+                    f"result_calls={phrase_result_calls} "
+                    f"final_len={len(text)} "
+                    f"wakeword={any(w in text for w in self.wake_words) if text else False}"
+                )
                 if text:
                     yield text
+                segments = []
 
     # ──────────────────── ПУБЛИЧНОЕ ────────────────────
 
@@ -130,9 +213,10 @@ class WakewordDetector:
         self.sub.drain()
 
         for text in self.phrases():
-            logger.info("Vosk услышал: %s", text)
+            logger.debug("Vosk услышал: %s", text)
             if self.is_match(text):
-                logger.info("🎯 Услышал wakeword: %s", text)
+                logger.info("🎯 Услышал wakeword")
+                logger.debug("🎯 Распознанный текст wakeword: %s", text)
                 return text
 
         return ""  # недостижимо: без should_stop/deadline генератор вечен
@@ -144,9 +228,12 @@ class WakewordDetector:
             t = t.replace(ww, "").strip()
         return t
 
-    def wait_or_done(self, is_done, timeout: float = 30.0) -> bool:
-        """
-        Слушает микрофон до timeout секунд.
+    def wait_or_done(
+        self,
+        is_done: Callable[[], bool],
+        timeout: float = 30.0,
+    ) -> bool:
+        """Слушает микрофон до timeout секунд.
 
         Возвращает:
             True  — услышал wakeword (нужно прервать операцию)
@@ -157,7 +244,8 @@ class WakewordDetector:
 
         for text in self.phrases(should_stop=is_done, deadline=deadline):
             if self.is_match(text):
-                logger.info("🛑 Прерывание по wakeword: %s", text)
+                logger.info("🛑 Прерывание по wakeword")
+                logger.debug("🛑 Распознанный текст прерывания: %s", text)
                 return True
 
         return False

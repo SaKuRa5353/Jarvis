@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from src.llm_tools import evaluate_expression, execute_tool
+from src.llm_tools import evaluate_expression, execute_tool, normalize_math_expression
 from src.mathcore.arith import ArithError, safe_eval, validate_ast
 
 
@@ -116,3 +116,17 @@ def test_calculate_tool_keeps_expression_schema_and_answer_format() -> None:
 
 def test_calculate_tool_sin_pi_over_2() -> None:
     assert execute_tool("calculate", {"expression": "sin(pi/2)"}) == ("1", None)
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("80 умножить на 80", "6400"),
+        ("синус от пи, делённого на два", "1"),
+        ("косинус от пи, делённого на два", "0"),
+        ("восемьдесят звёздочка восемьдесят", "6400"),
+    ],
+)
+def test_calculate_tool_normalizes_stt_math_words(spoken: str, expected: str) -> None:
+    assert normalize_math_expression(spoken) is not None
+    assert execute_tool("calculate", {"expression": spoken}) == (expected, None)

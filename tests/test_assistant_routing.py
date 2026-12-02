@@ -99,6 +99,49 @@ def test_rejected_production_route_does_not_execute_action_or_start_llm(monkeypa
     assert llm_calls == []
 
 
+def test_llm_status_remains_but_thinking_phrase_is_not_spoken(monkeypatch, caplog):
+    """Статус LLM сохраняется, а голосовой filler не запускается."""
+    from src import assistant
+
+    spoken: list[tuple[str, str | None]] = []
+    thinking_args: list[object] = []
+
+    class FinishedAsk:
+        done = True
+        abandoned = False
+
+        def result(self):
+            return "Готово", None
+
+        class Speaker:
+            def started(self):
+                return False
+
+            def finish(self):
+                return None
+
+        speaker = Speaker()
+
+    def ask_fn(*args, **kwargs):
+        thinking_args.append(kwargs.get("thinking_phrase"))
+        return FinishedAsk()
+
+    caplog.set_level("INFO")
+    assistant._process_command(
+        text="расскажи шутку",
+        llm=object(),
+        detector=object(),
+        plan_command_func=lambda _text, _llm: (assistant.LLM_MARKER, None, None),
+        _ask_fn=ask_fn,
+        _speak_fn=lambda _detector, text, phrase: spoken.append((text, phrase)),
+        _get_window_ctx=lambda: None,
+    )
+
+    assert "🤔 Думаю (LLM)..." in caplog.text
+    assert thinking_args == [None]
+    assert spoken == [("Готово", None)]
+
+
 @pytest.mark.parametrize("text", ["сделай что-нибудь", "включи свет"])
 def test_unknown_or_ambiguous_text_has_no_direct_action(text):
     """Неизвестная или неоднозначная фраза не должна получить действие напрямую."""

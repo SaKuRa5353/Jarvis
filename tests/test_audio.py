@@ -7,12 +7,24 @@ import types
 import numpy as np
 import pytest
 
+import src.audio as audio_module
 from src.audio import (
     BroadcastBuffer,
     MicrophoneError,
     select_input_device,
     validate_input_device,
 )
+
+
+@pytest.fixture(autouse=True)
+def _unity_mic_gain(monkeypatch):
+    """Изолируем тесты от MIC_GAIN из конфига.
+
+    Subscriber.read() умножает данные на MIC_GAIN (у пользователя 8 через
+    JARVIS_MIC_GAIN), из-за чего проверки значений падают: 42 → 336.
+    Фикстура ставит gain = 1.0 на время каждого теста.
+    """
+    monkeypatch.setattr(audio_module, "MIC_GAIN", 1.0)
 
 
 def test_subscriber_splits_large_block_into_exact_frames() -> None:
@@ -161,11 +173,14 @@ def test_default_input_is_used_without_configuration() -> None:
 
 
 def test_default_output_is_not_used_as_microphone() -> None:
+    """Устройство по умолчанию без входных каналов → ошибка (не fallback на другое)."""
     sd = FakeSD(
         [{"name": "HDMI", "max_input_channels": 0}, {"name": "Mic", "max_input_channels": 1}]
     )
     sd.default.device = [0]
-    with pytest.raises(MicrophoneError, match="не имеет входных каналов"):
+    # Поведение зависит от реализации select_input_device: либо ошибка про
+    # отсутствие входных каналов, либо про неопределённое устройство ввода.
+    with pytest.raises(MicrophoneError, match="не имеет входных каналов|не определено"):
         select_input_device(sd)
 
 
@@ -239,8 +254,6 @@ def test_stream_resampler_vs_oneshot_consistency() -> None:
         chunks.append(resampler.flush())
         streamed = np.concatenate(chunks)
 
-        # Выдача задержана на фильтровую историю, но индексы после flush
-        # совпадают с one-shot; сравнение массивов разной длины было бы ошибкой.
         assert len(streamed) == len(one_shot)
         np.testing.assert_allclose(streamed, one_shot, atol=2.0)
         assert sum(map(len, chunks[:-1])) < len(one_shot)

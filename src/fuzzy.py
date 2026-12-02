@@ -229,5 +229,5 @@ def correct(
             continue
         cand, sim, d = found
         corrected.append(cand)
-        logger.info("fuzzy: '%s' → '%s'  sim=%.3f  d=%.3f  engine=%s", w, cand, sim, d, engine)
+        logger.debug("fuzzy: '%s' → '%s'  sim=%.3f  d=%.3f  engine=%s", w, cand, sim, d, engine)
     return " ".join(corrected)

@@ -33,7 +33,7 @@ from src.mathcore.weights import (
     DEFAULT_TR,
 )
 
-SubTable = Mapping[frozenset[str], float]
+SubTable = Mapping[tuple[str, str], float]
 
 
 def _substitution_cost(x: str, y: str, sub_table: SubTable, default: float) -> float:
@@ -44,7 +44,8 @@ def _substitution_cost(x: str, y: str, sub_table: SubTable, default: float) -> f
     """
     if x == y:
         return 0.0
-    cost: float | None = sub_table.get(frozenset((x, y)))
+    # Нормализуем порядок: словарь хранит ключи ``(min, max)``.
+    cost: float | None = sub_table.get((min(x, y), max(x, y)))
     return default if cost is None else cost
 
 
@@ -81,14 +82,72 @@ def directed_distance(
     """
     n, m = len(a), len(b)
     inf = math.inf
-    d: list[list[float]] = [[0.0] * (m + 1) for _ in range(n + 1)]
+
+    if band is None:
+        # Быстрый путь без полосы: единый цикл, O(m) памяти.
+        prev: list[float] = [j * w_ins for j in range(m + 1)]
+        prev2: list[float] = prev[:]
+        get_sub = sub_table.get
+        cur: list[float] | None = None
+        # Строка i=1: транспозиция невозможна, первая колонка проста.
+        if n > 0:
+            ai = a[0]
+            cur = [w_del] + [0.0] * m
+            for j in range(1, m + 1):
+                bj = b[j - 1]
+                cost = 0.0 if ai == bj else get_sub((ai, bj) if ai < bj else (bj, ai), w_sub)
+                v = prev[j] + w_del
+                v_ins = cur[j - 1] + w_ins
+                if v_ins < v:
+                    v = v_ins
+                v_sub = prev[j - 1] + cost
+                if v_sub < v:
+                    v = v_sub
+                cur[j] = v
+            prev2, prev, cur = prev, cur, None
+        # Остальные строки: i >= 2, транспозиция возможна при j >= 2.
+        for i in range(2, n + 1):
+            ai = a[i - 1]
+            ai_prev = a[i - 2]
+            cur = [(i) * w_del] + [0.0] * m
+            if m > 0:
+                bj = b[0]
+                cost = 0.0 if ai == bj else get_sub((ai, bj) if ai < bj else (bj, ai), w_sub)
+                v = prev[1] + w_del
+                v_ins = cur[0] + w_ins
+                if v_ins < v:
+                    v = v_ins
+                v_sub = prev[0] + cost
+                if v_sub < v:
+                    v = v_sub
+                cur[1] = v
+            for j in range(2, m + 1):
+                bj = b[j - 1]
+                cost = 0.0 if ai == bj else get_sub((ai, bj) if ai < bj else (bj, ai), w_sub)
+                v = prev[j] + w_del
+                v_ins = cur[j - 1] + w_ins
+                if v_ins < v:
+                    v = v_ins
+                v_sub = prev[j - 1] + cost
+                if v_sub < v:
+                    v = v_sub
+                if ai == b[j - 2] and ai_prev == bj:
+                    v_tr = prev2[j - 2] + w_tr
+                    if v_tr < v:
+                        v = v_tr
+                cur[j] = v
+            prev2, prev, cur = prev, cur, None
+        return prev[m]
+
+    # Путь с полосой: проверяем границу на каждой ячейке.
+    d = [[0.0] * (m + 1) for _ in range(n + 1)]
     for i in range(n + 1):
-        d[i][0] = i * w_del if band is None or i <= band else inf
+        d[i][0] = i * w_del if i <= band else inf
     for j in range(m + 1):
-        d[0][j] = j * w_ins if band is None or j <= band else inf
+        d[0][j] = j * w_ins if j <= band else inf
     for i in range(1, n + 1):
         for j in range(1, m + 1):
-            if band is not None and abs(i - j) > band:
+            if abs(i - j) > band:
                 d[i][j] = inf
                 continue
             cost = _substitution_cost(a[i - 1], b[j - 1], sub_table, w_sub)
@@ -101,7 +160,7 @@ def directed_distance(
                 best = min(best, d[i - 2][j - 2] + w_tr)
             d[i][j] = best
     result = d[n][m]
-    if band is not None and result > band:
+    if result > band:
         return float(band + 1)
     return result
 

@@ -26,18 +26,17 @@ from config import (
     DEVICE,
     DEVICE_NAME,
     HOSTAPI,
+    MIC_GAIN,
     SAMPLE_RATE,
 )
 from src.logger import get_logger
 
 logger = get_logger("audio")
 
-
 # ──────────────────── ПАУЗА ВХОДА (эхо-защита) ────────────────────
 # Пока Джарвис говорит, его голос из колонки попадает в микрофон и
 # распознаётся как команда («Делаю громче» → снова «громче» → петля).
 # На время воспроизведения фан-аут перестает раздавать блоки.
-
 
 class StreamResampler:
     """Потоковый ресемплер с фазово выровненной фильтровой историей."""
@@ -148,15 +147,12 @@ class StreamResampler:
         self._history = combined[offset:]
         self._history_start = new_start
 
-
 _input_paused = threading.Event()
-
 
 def _normalized_device_name(name: str) -> str:
     """Убирает меняющуюся ALSA-пару ``(hw:card,device)`` из имени."""
     normalized = re.sub(r"\s*\(hw:\d+,\d+\)\s*$", "", name.strip(), flags=re.IGNORECASE)
     return " ".join(normalized.split()).casefold()
-
 
 def _hostapi_name(sd: Any, device: dict[str, Any]) -> str:
     """Возвращает имя host API без падения на неполной fake sounddevice."""
@@ -169,14 +165,12 @@ def _hostapi_name(sd: Any, device: dict[str, Any]) -> str:
         pass
     return str(hostapi if hostapi is not None else "неизвестно")
 
-
 def _hostapi_matches(
     sd: Any, device: dict[str, Any], requested_hostapi: str | int
 ) -> bool:
     requested = str(requested_hostapi).strip().casefold()
     actual = str(device.get("hostapi", "")).casefold()
     return requested == actual or requested == _hostapi_name(sd, device).casefold()
-
 
 def select_input_device(
     sd: Any,
@@ -264,7 +258,6 @@ def select_input_device(
         )
     return default_device
 
-
 def validate_input_device(
     sd: Any,
     requested_device: int | None = None,
@@ -304,25 +297,21 @@ def validate_input_device(
         )
         return device_index, native_sr
 
-
 def pause_input() -> None:
     """Перестать раздавать аудио подписчикам (идёт озвучка)."""
     _input_paused.set()
-
 
 def resume_input() -> None:
     """Снова раздавать аудио (озвучка закончилась)."""
     _input_paused.clear()
 
-
 def input_paused() -> bool:
     return _input_paused.is_set()
-
 
 class BroadcastBuffer:
     """Холдит скользящее окно блоков аудио, раздавая копии подписчикам."""
 
-    def __init__(self, maxlen: int = 1000, mic: Microphone | None = None):
+    def __init__(self, maxlen: int = 1000, mic: "Microphone | None" = None):
         self._buffer: collections.deque[bytes] = collections.deque(maxlen=maxlen)
         self._subscribers: list[Subscriber] = []
         self._lock = threading.Lock()
@@ -346,7 +335,7 @@ class BroadcastBuffer:
         for sub in subs:
             sub._offer(block)
 
-    def subscribe(self, maxsize: int = 100) -> Subscriber:
+    def subscribe(self, maxsize: int = 100) -> "Subscriber":
         """Возвращает подписчика, который можно читать как старый mic.read()."""
         sub = Subscriber(self, maxsize)
         with self._lock:
@@ -356,12 +345,11 @@ class BroadcastBuffer:
             sub._offer(block)
         return sub
 
-    def unsubscribe(self, sub: Subscriber) -> None:
+    def unsubscribe(self, sub: "Subscriber") -> None:
         """Отписывает подписчика от буфера."""
         with self._lock:
             if sub in self._subscribers:
                 self._subscribers.remove(sub)
-
 
 class Subscriber:
     """Потребитель одного канала BroadcastBuffer.
@@ -374,6 +362,9 @@ class Subscriber:
         self._broadcast = broadcast
         self._q: queue.Queue[bytes] = queue.Queue(maxsize=maxsize)
         self._leftover = np.zeros(0, dtype=np.int16)
+        # Статистика потерь: сколько старых блоков выброшено при переполнении
+        # (drop-oldest). Для отчётов: сколько аудио потеряно при нагрузке.
+        self.dropped = 0
 
     # ── внутреннее для BroadcastBuffer ──
 
@@ -381,10 +372,15 @@ class Subscriber:
         if self._q.full():
             with contextlib.suppress(queue.Empty):
                 self._q.get_nowait()  # отстал — выбрасываем старый блок
+                self.dropped += 1
         with contextlib.suppress(queue.Full):
             self._q.put_nowait(block)
 
     # ── публичное ──
+
+    def stats(self) -> dict[str, int]:
+        """Счётчики подписчика: потерянные блоки (drop-oldest)."""
+        return {"dropped": self.dropped}
 
     def read(self, n_samples: int, timeout: float | None = None) -> np.ndarray:
         """Возвращает ровно n_samples сэмплов int16.
@@ -411,15 +407,25 @@ class Subscriber:
                 parts.append(chunk)
                 got += len(chunk)
         except queue.Empty:
-            # Возвращаем недочитанное обратно, данные не теряются.
+            # Возвращаем всё прочитанное в этом вызове обратно в буфер.
+            # Порядок по времени: СТАРЫЙ остаток (прочитан раньше) идёт
+            # ПЕРЕД данными текущего вызова — иначе байты перепутаются.
             if parts:
-                rest = parts[-1]
+                all_read = parts[0] if len(parts) == 1 else np.concatenate(parts)
                 self._leftover = (
-                    rest if not len(self._leftover) else np.concatenate([rest, self._leftover])
+                    np.concatenate([all_read, self._leftover])
+                    if len(self._leftover)
+                    else all_read
                 )
             raise TimeoutError from None
 
-        return parts[0] if len(parts) == 1 else np.concatenate(parts)
+        result = parts[0] if len(parts) == 1 else np.concatenate(parts)
+        if MIC_GAIN != 1.0:
+            # Умножаем в float32, клипим в int16
+            result = np.clip(result.astype(np.float32) * MIC_GAIN, -32768, 32767).astype(
+                np.int16
+            )
+        return result
 
     def read_bytes(self, n_samples: int, timeout: float | None = None) -> bytes:
         """То же, что read(), но сразу в bytes для Vosk."""
@@ -442,10 +448,16 @@ class Subscriber:
         """Отписывает от буфера."""
         self._broadcast.unsubscribe(self)
 
-
 class MicrophoneError(RuntimeError):
     """Микрофон умер (устройство пропало, поток упал)."""
 
+from enum import Enum, auto
+
+class _MicState(Enum):
+    RUNNING = auto()
+    STOPPED_CLEAN = auto()   # stop() завершился, поток joined
+    STOPPED_DIRTY = auto()   # stop() вызван, но reader thread жив
+    ERROR = auto()           # ошибка при start/stop
 
 class Microphone:
     """Непрерывный поток с микрофона, раздающий блоки через BroadcastBuffer."""
@@ -464,6 +476,7 @@ class Microphone:
         # 1000 блоков * 1280 сэмплов = ~64 сек истории
         self._broadcast = BroadcastBuffer(maxlen=1000, mic=self)
 
+        self._state = _MicState.STOPPED_CLEAN
         self._stream: Any = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -471,13 +484,32 @@ class Microphone:
 
     # ──────────────────── ЖИЗНЕННЫЙ ЦИКЛ ────────────────────
 
-    def start(self) -> Microphone:
-        """Открывает поток и запускает фоновый читатель."""
+    def start(self) -> "Microphone":
+        """Открывает поток и запускает фоновый читатель.
+
+        Raises:
+            MicrophoneError: если предыдущий stop() оставил живой reader thread (STOPPED_DIRTY)
+                             или микрофон в состоянии ERROR.
+        """
         if self._stream is not None:
             return self
 
+        # Проверка состояния перед повторным запуском
+        if self._state is _MicState.STOPPED_DIRTY:
+            # Предыдущий stop() не смог присоединить reader thread.
+            # Ждём его завершения БЕЗ таймаута — либо он завершится, либо это deadlock.
+            if self._thread is not None:
+                logger.warning("[mic] ожидаем завершения старого reader thread перед start()")
+                self._thread.join()
+                self._thread = None
+            self._state = _MicState.STOPPED_CLEAN
+
+        if self._state is _MicState.ERROR:
+            raise MicrophoneError(f"микрофон в ошибке: {self._error}")
+
         self._stop.clear()
         self._error = None
+        self._state = _MicState.RUNNING
 
         # sounddevice загружается только при реальном открытии микрофона.
         # Это позволяет тестировать буфер и маршрутизацию в headless CI.
@@ -533,12 +565,24 @@ class Microphone:
         return self
 
     def stop(self) -> None:
-        """Останавливает читателя и закрывает поток."""
+        """Останавливает читателя и закрывает поток.
+
+        После успешного возврата: _state in {STOPPED_CLEAN, STOPPED_DIRTY},
+        _stream is None, буферы очищены.
+        STOPPED_CLEAN  — reader thread подтверждённо завершился (join прошёл).
+        STOPPED_DIRTY  — reader thread жив после join(timeout=2), ссылка сохранена.
+        """
         self._stop.set()
 
         if self._thread is not None:
             self._thread.join(timeout=2)
-            self._thread = None
+            if self._thread.is_alive():
+                # Читатель жив — НЕ обнуляем _thread, оставляем ссылку.
+                self._state = _MicState.STOPPED_DIRTY
+                logger.warning("[mic] reader thread жив после join(2s) — состояние STOPPED_DIRTY")
+            else:
+                self._thread = None
+                self._state = _MicState.STOPPED_CLEAN
 
         if self._stream is not None:
             try:
@@ -546,12 +590,34 @@ class Microphone:
                 self._stream.close()
             except Exception as e:
                 logger.warning("[mic] ошибка при закрытии потока: %s", e)
+                self._state = _MicState.ERROR
+                self._error = str(e)
             self._stream = None
 
         self.drain()
         logger.info("🎙️ Микрофон закрыт")
 
-    def __enter__(self) -> Microphone:
+    @property
+    def is_stopped(self) -> bool:
+        """True, если микрофон чисто остановлен (STOPPED_CLEAN)."""
+        return self._state is _MicState.STOPPED_CLEAN
+
+    @property
+    def is_running(self) -> bool:
+        """True, если микрофон активно читает."""
+        return self._state is _MicState.RUNNING
+
+    @property
+    def is_dirty_stopped(self) -> bool:
+        """True, если stop() не смог завершить reader thread (STOPPED_DIRTY)."""
+        return self._state is _MicState.STOPPED_DIRTY
+
+    @property
+    def is_error(self) -> bool:
+        """True, если микрофон в состоянии ошибки."""
+        return self._state is _MicState.ERROR
+
+    def __enter__(self) -> "Microphone":
         return self.start()
 
     def __exit__(self, *args: object) -> None:

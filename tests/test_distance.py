@@ -91,7 +91,7 @@ def test_every_default_sub_pair_has_its_weight() -> None:
     """
     assert len(DEFAULT_SUB) == 12
     for pair, weight in DEFAULT_SUB.items():
-        x, y = sorted(pair)
+        x, y = pair  # ключи уже нормализованы: (min, max)
         got = damerau_levenshtein(x, y)
         expected = min(weight, 2 * DEFAULT_INS)  # две вставки могут быть дешевле
         assert got <= expected + 1e-9, f"пара {pair}: {got} > {expected}"
@@ -108,7 +108,7 @@ def test_sub_table_none_means_default() -> None:
 
 
 def test_custom_sub_table_overrides_default() -> None:
-    custom = {frozenset(("в", "ф")): 0.05}
+    custom = {("в", "ф"): 0.05}
     assert math.isclose(
         damerau_levenshtein("вк", "фк", sub_table=custom), 0.05, rel_tol=1e-9
     )

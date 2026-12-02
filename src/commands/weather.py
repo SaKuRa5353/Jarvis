@@ -103,11 +103,14 @@ def _fetch_weather(city: str) -> dict | None:
                 data = json.loads(result.stdout)
                 if isinstance(data, dict):
                     return data
-            logger.warning("wttr.in вернул пустой или неполный ответ для города '%s'", city)
+            logger.warning("wttr.in вернул пустой или неполный ответ")
+            logger.debug("wttr.in: неполный ответ для города '%s'", city)
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
-            logger.warning("Ошибка запроса погоды (попытка %d): %s", attempt + 1, exc)
+            logger.warning("Ошибка запроса погоды (попытка %d)", attempt + 1)
+            logger.debug("Ошибка запроса погоды: %s", exc)
         if attempt == 0:
-            logger.info("Повторяю запрос погоды для города '%s'", city)
+            logger.info("Повторяю запрос погоды")
+            logger.debug("Повторяю запрос погоды для города '%s'", city)
     return None
 
 
@@ -249,7 +252,8 @@ def try_handle(text: str) -> tuple[str, None, None] | None:
     is_tomorrow = any(w in text for w in ["завтра", "прогноз"])
     city = _extract_city(text) or DEFAULT_CITY
 
-    logger.info("Запрашиваю погоду (город: %s, завтра: %s)...", city, is_tomorrow)
+    logger.info("Запрашиваю погоду (прогноз на завтра: %s)", is_tomorrow)
+    logger.debug("Запрашиваю погоду для города: %s", city)
 
     data = _fetch_weather(city)
     if data is None:
@@ -260,7 +264,15 @@ def try_handle(text: str) -> tuple[str, None, None] | None:
     # Если форматирование вернуло обрывочную строку (редкий кейс неполного JSON),
     # возвращаем понятный отказ, чтобы ассистент не озвучил случайный осколок.
     if not response or len(response.split()) < 3:
-        logger.warning("Запрос погоды для '%s' вернул неполный ответ", city)
+        logger.warning("Запрос погоды вернул неполный ответ")
+        logger.debug("Запрос погоды для '%s' вернул неполный ответ", city)
         return "Не могу получить данные о погоде. Проверь интернет.", None, None
 
     return response, None, None
+
+def get_current_weather_text(city: str = DEFAULT_CITY) -> str:
+    """Публичная точка входа: текущая погода текстом (для брифов и команд)."""
+    data = _fetch_weather(city)
+    if data is None:
+        return ""
+    return _format_current(data, city)

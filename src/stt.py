@@ -4,6 +4,7 @@ import numpy as np
 
 from config import SAMPLE_RATE
 from src.logger import get_logger
+from src.metrics import timed
 from src.vosk_model import get_vosk_model, text_of
 
 logger = get_logger("stt")
@@ -16,6 +17,7 @@ class VoskSTT:
         self.model = model or get_vosk_model()
         self.sample_rate = sample_rate
 
+    @timed("stt.recognize")
     def recognize(self, audio_int16: np.ndarray) -> str | None:
         """Распознаёт текст из аудио (int16 PCM моно)."""
         if len(audio_int16) == 0:
@@ -41,7 +43,8 @@ class VoskSTT:
         text = text_of(rec.FinalResult())
 
         if text:
-            logger.info("📝 Ты: %s", text)
+            logger.info("📝 Речь распознана")
+            logger.debug("📝 Распознанный текст: %s", text)
         else:
             logger.warning("❌ Не разобрал (пустой результат Vosk)")
 

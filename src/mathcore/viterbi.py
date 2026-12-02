@@ -215,3 +215,67 @@ def loop_width_for(eps: float, frame_sec: float, p_flip: float) -> float:
         raise ValueError("Длительность кадра должна быть конечной и положительной")
     frames = 1 if p_flip == 0.0 else max(1, math.ceil(math.log(eps) / math.log(p_flip)))
     return frames * frame_sec
+class OnlineViterbi:
+    """Пошаговый Витерби: O(|S|²) на кадр вместо O(T·|S|²) за прогон.
+
+    Держит решётку прямых указателей (back) и текущие score-и состояний.
+    Каждый вызов step(prob) обрабатывает ровно один кадр; итоговый путь
+    совпадает с полным HMM.viterbi на той же последовательности —
+    это проверяется регресс-тестом.
+
+    Использование:
+        ov = OnlineViterbi(hmm)
+        for p in probs:
+            ov.step(p)
+        path, log_prob = ov.finish()
+    """
+
+    def __init__(self, hmm: HMM) -> None:
+        self._hmm = hmm
+        self._log_a = np.log(np.maximum(hmm.A, 1e-300))
+        self._scores = np.log(np.maximum(hmm.pi, 1e-300))
+        self._back: list[NDArray[np.int64]] = []
+        self._t = 0
+
+    def step(self, prob: float) -> int:
+        """Обрабатывает один кадр, возвращает текущее лучшее состояние.
+
+        prob — вероятность речи (0..1); выброс за пределы [0,1] — ValueError.
+        """
+        if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
+            raise ValueError("Вероятность речи должна принадлежать [0, 1]")
+        eps = np.finfo(np.float64).eps
+        x = min(max(prob, eps), 1.0 - eps)
+        emission = np.empty(self._hmm.n_states, dtype=np.float64)
+        for state, (alpha, beta) in enumerate(self._hmm.emissions):
+            log_beta = (
+                math.lgamma(alpha) + math.lgamma(beta) - math.lgamma(alpha + beta)
+            )
+            emission[state] = (
+                (alpha - 1.0) * math.log(x)
+                + (beta - 1.0) * math.log1p(-x)
+                - log_beta
+            )
+        if self._t == 0:
+            # Первый кадр: как в HMM.viterbi — log pi + emission, БЕЗ перехода.
+            self._scores = self._scores + emission
+        else:
+            candidates = self._scores[:, None] + self._log_a
+            back_t = np.argmax(candidates, axis=0)
+            self._back.append(back_t)
+            self._scores = candidates[back_t, np.arange(self._hmm.n_states)] + emission
+        self._t += 1
+        return int(np.argmax(self._scores))
+
+    def finish(self) -> tuple[list[int], float]:
+        """Завершает декодирование: путь и log-правдоподобие. Пустой вход → ([], 0.0)."""
+        if self._t == 0:
+            return [], 0.0
+        state = int(np.argmax(self._scores))
+        log_prob = float(self._scores[state])
+        path = [state]
+        for back_t in reversed(self._back):
+            state = int(back_t[state])
+            path.append(state)
+        path.reverse()
+        return path, log_prob

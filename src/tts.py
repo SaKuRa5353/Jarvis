@@ -21,6 +21,7 @@ from config import (
     TTS_CACHE_DIR,
     TTS_CACHE_MAX_FILES,
     TTS_STREAM_MIN_CHARS,
+    USE_TTS,
 )
 from src.audio import pause_input, resume_input
 from src.logger import get_logger
@@ -52,27 +53,19 @@ _play_lock = threading.Lock()  # воспроизведения строго п�
 
 
 def _echo_tail(path: str | Path) -> float:
-    """Пауза после воспроизведения, чтобы эхо не попало в микрофон.
-
-    Для коротких earcon (~17 КБ) хвост не нужен — экономия ~0.2 с на каждом
-    подтверждении; для секундных речевых фраз оставляем прежние 200 мс.
-    """
+    """Fallback-оценка паузы по размеру файла (когда tail не передан явно)."""
     try:
         size = Path(path).stat().st_size
     except OSError:
         return 0.2
     return EARCON_TAIL_SEC if size < 30_000 else 0.2
 
-
-# ──────────────────────── ВОСПРОИЗВЕДЕНИЕ ────────────────────────
-
-
 @timed("tts._play_now")
-def _play_now(path: str | Path):
+def _play_now(path: str | Path, tail: float | None = None):
     """Проигрывает WAV через mpv с эхо-паузой микрофона.
 
-    Пока играет — вход заглушен, чтобы Джарвис не распознавал
-    собственный голос как команды. resume строго в finally.
+    tail — пауза после воспроизведения в секундах; None — оценить по размеру
+    файла (старое поведение). Пока играет — вход заглушен, resume строго в finally.
     """
     global _current_mpv
     pause_input()
@@ -88,20 +81,14 @@ def _play_now(path: str | Path):
         with _mpv_lock:
             if _current_mpv is mpv:
                 _current_mpv = None
-        time.sleep(_echo_tail(path))  # «хвост» эха в комнате/звуковом буфере
+        time.sleep(_echo_tail(path) if tail is None else tail)
     finally:
         resume_input()
 
-
-def _play_file(path: str | Path):
-    """Ставит воспроизведение в общую очередь.
-
-    Фраза-филлер, предложения стриминга и финальная реплика не
-    накладываются друг на друга: _play_lock выстраивает их по порядку.
-    """
+def _play_file(path: str | Path, tail: float | None = None):
+    """Ставит воспроизведение в общую очередь. tail — явная эхо-пауза."""
     with _play_lock:
-        _play_now(path)
-
+        _play_now(path, tail)
 
 @timed("tts._get_voice")
 def _get_voice():
@@ -274,6 +261,9 @@ def speak_phrase(key: str) -> bool:
     done) заменяются коротким звуком; при "off" не звучат вовсе.
     Остальные ключи (not_listened, error, volume_*) играют как раньше.
     """
+    if not USE_TTS:
+        # TTS отключён: готовые WAV-фразы не воспроизводятся.
+        return False
     key = resolve_phrase_key(key)
     if key is None:
         return False
@@ -282,7 +272,7 @@ def speak_phrase(key: str) -> bool:
         return False
 
     text = PHRASES.get(key, (None, "?"))[1]
-    logger.info("🔊 Джарвис (фраза): %s", text)
+    logger.debug("🔊 Джарвис (фраза): %s", text)
 
     _play_file(path)
     return True
@@ -293,6 +283,9 @@ def speak_phrase(key: str) -> bool:
 
 @timed("tts.speak")
 def speak(text: str, phrase_key: str | None = None):
+    if not USE_TTS:
+        # TTS отключён: legacy-Silero тоже не синтезирует и не воспроизводит.
+        return
     if not text or not text.strip():
         logger.warning("[TTS] пустой текст — не озвучиваю")
         return
@@ -306,7 +299,7 @@ def speak(text: str, phrase_key: str | None = None):
         return
 
     text = _fix_text(text)
-    logger.info("🔊 Джарвис: %s", text)
+    logger.debug("🔊 Джарвис: %s", text)
     try:
         wav = _cache_path(text)
         if not wav.exists():
@@ -362,6 +355,11 @@ class SentenceSpeaker:
         self._spoken = False
         self._stopped = threading.Event()
         self._q: queue.Queue[Path | None] = queue.Queue()
+        if not USE_TTS:
+            # TTS отключён: без потока-плеера, без Silero, без синтеза.
+            # feed()/finish()/stop() остаются безопасными no-op.
+            self._player = None
+            return
         self._player = threading.Thread(target=self._player_loop, daemon=True)
         self._player.start()
 
@@ -369,7 +367,7 @@ class SentenceSpeaker:
 
     def feed(self, delta: str):
         """Принимает очередной кусок ответа (вызывается из потока LLM)."""
-        if self._stopped.is_set() or not delta:
+        if self._stopped.is_set() or not delta or not USE_TTS:
             return
         self._buf += delta
         if not self._spoken and len(self._buf) < self._min_start_chars:
@@ -384,7 +382,7 @@ class SentenceSpeaker:
 
     def finish(self):
         """Договаривает хвост, если озвучка уже началась."""
-        if not self._spoken or self._stopped.is_set():
+        if not USE_TTS or not self._spoken or self._stopped.is_set():
             self._close_player()
             return
         rest = self._buf.strip()
@@ -397,9 +395,17 @@ class SentenceSpeaker:
         """Прерывает озвучку: сбрасывает очередь и текущее воспроизведение."""
         self._stopped.set()
         self._drain_queue()
+        if self._player is None:
+            return
         stop_speaking()
         self._q.put(None)
         self._player.join(timeout=2)
+        if self._player.is_alive():
+            # Плеер мог застрять в stream.write() mpv-процесса: daemon-поток
+            # умрёт вместе с процессом, но копящиеся потоки должны быть видны.
+            logger.warning(
+                "[TTS] плеер не завершился за 2 с после stop() — поток остался жив"
+            )
 
     # ── внутреннее ──
 
@@ -435,4 +441,6 @@ class SentenceSpeaker:
 
     def _close_player(self):
         self._q.put(None)
+        if self._player is None:
+            return
         self._player.join()

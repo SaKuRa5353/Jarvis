@@ -33,31 +33,25 @@ from src.llm import JarvisLLM, _is_retryable_error  # noqa: E402
 
 _OLLAMA_URL = "http://localhost:11434/v1/chat/completions"
 
-
 def _request() -> httpx2.Request:
     """HTTP-запрос для построения openai-исключений без сети."""
     return httpx2.Request("POST", _OLLAMA_URL)
 
-
 def _connection_error() -> APIConnectionError:
     return APIConnectionError(request=_request())
-
 
 def _timeout_error() -> APITimeoutError:
     return APITimeoutError(_request())
 
-
 def _status_error(status_code: int) -> APIStatusError:
     response = httpx2.Response(status_code, request=_request())
     return APIStatusError(f"HTTP {status_code}", response=response, body=None)
-
 
 def _text_response(content: str) -> SimpleNamespace:
     """Объект ответа в формате OpenAI-SDK: текстовый ответ без tool-вызовов."""
     message = SimpleNamespace(content=content, tool_calls=None, reasoning=None)
     choice = SimpleNamespace(message=message, finish_reason="stop")
     return SimpleNamespace(choices=[choice])
-
 
 def _tool_call(expression: str) -> SimpleNamespace:
     return SimpleNamespace(
@@ -68,13 +62,11 @@ def _tool_call(expression: str) -> SimpleNamespace:
         ),
     )
 
-
 def _tool_response(expression: str) -> SimpleNamespace:
     """Ответ, в котором модель просит вызвать calculate."""
     message = SimpleNamespace(content=None, tool_calls=[_tool_call(expression)])
     choice = SimpleNamespace(message=message, finish_reason="tool_calls")
     return SimpleNamespace(choices=[choice])
-
 
 def _chunk(
     content: str | None = None,
@@ -86,10 +78,8 @@ def _chunk(
         choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)]
     )
 
-
 def _stream_chunks(text: str) -> list[SimpleNamespace]:
     return [_chunk(content=text), _chunk(finish_reason="stop")]
-
 
 def _stream_then_error(
     chunks: list[SimpleNamespace], error: Exception
@@ -101,7 +91,6 @@ def _stream_then_error(
         raise error
 
     return generate()
-
 
 class ScriptedCompletions:
     """Фейк client.chat.completions: выдаёт результаты по сценарию.
@@ -122,7 +111,6 @@ class ScriptedCompletions:
             raise outcome
         return outcome
 
-
 def _make_llm(scripted: ScriptedCompletions) -> JarvisLLM:
     """JarvisLLM без __init__: без Ollama, сети, биопамяти и AGE."""
     fake_client = SimpleNamespace(
@@ -134,14 +122,12 @@ def _make_llm(scripted: ScriptedCompletions) -> JarvisLLM:
     llm.client = cast(OpenAI, fake_client)
     return llm
 
-
 def test_retry_policy_constants() -> None:
     """Спека: не более 3 попыток, экспоненциальный backoff 0.5 с → 1.0 с."""
     from src.llm import LLM_RETRY_ATTEMPTS, LLM_RETRY_BASE_DELAY
 
     assert LLM_RETRY_ATTEMPTS == 3
     assert LLM_RETRY_BASE_DELAY == 0.5
-
 
 def test_retryable_policy() -> None:
     """Повторяются только временные ошибки: 408, 429, 5xx, тайм-ауты, сеть."""
@@ -154,9 +140,7 @@ def test_retryable_policy() -> None:
         assert _is_retryable_error(_status_error(code)) is False
     assert _is_retryable_error(ValueError("неизвестная ошибка")) is False
 
-
 # ── обычные запросы ──────────────────────────────────────────────
-
 
 def test_connection_error_retried() -> None:
     scripted = ScriptedCompletions([_connection_error(), _text_response("Привет!")])
@@ -168,7 +152,6 @@ def test_connection_error_retried() -> None:
     assert mock_sleep.call_args_list == [call(0.5)]
     assert len(llm.history) == 2  # успешный запрос сохранился в истории
 
-
 def test_timeout_error_retried() -> None:
     scripted = ScriptedCompletions([_timeout_error(), _text_response("ок")])
     llm = _make_llm(scripted)
@@ -178,7 +161,6 @@ def test_timeout_error_retried() -> None:
     assert scripted.calls == 2
     mock_sleep.assert_called_once_with(0.5)
 
-
 def test_http_408_retried() -> None:
     scripted = ScriptedCompletions([_status_error(408), _text_response("ок")])
     llm = _make_llm(scripted)
@@ -186,7 +168,6 @@ def test_http_408_retried() -> None:
         result = llm.ask("привет")
     assert result == ("ок", None)
     assert scripted.calls == 2
-
 
 def test_http_429_retried() -> None:
     scripted = ScriptedCompletions([_status_error(429), _text_response("ок")])
@@ -196,7 +177,6 @@ def test_http_429_retried() -> None:
     assert result == ("ок", None)
     assert scripted.calls == 2
 
-
 def test_http_400_not_retried() -> None:
     scripted = ScriptedCompletions([_status_error(400), _text_response("не должно прийти")])
     llm = _make_llm(scripted)
@@ -205,7 +185,6 @@ def test_http_400_not_retried() -> None:
     assert result is None
     assert scripted.calls == 1
     mock_sleep.assert_not_called()
-
 
 def test_http_5xx_retried_with_exponential_backoff() -> None:
     scripted = ScriptedCompletions(
@@ -218,7 +197,6 @@ def test_http_5xx_retried_with_exponential_backoff() -> None:
     assert scripted.calls == 3
     assert mock_sleep.call_args_list == [call(0.5), call(1.0)]
 
-
 def test_retries_exhausted_returns_none() -> None:
     scripted = ScriptedCompletions([_status_error(500)] * 3)
     llm = _make_llm(scripted)
@@ -228,9 +206,7 @@ def test_retries_exhausted_returns_none() -> None:
     assert scripted.calls == 3
     assert mock_sleep.call_args_list == [call(0.5), call(1.0)]
 
-
 # ── стриминг ─────────────────────────────────────────────────────
-
 
 def test_streaming_error_before_first_chunk_retried() -> None:
     scripted = ScriptedCompletions([_connection_error(), _stream_chunks("Привет, мир")])
@@ -243,7 +219,6 @@ def test_streaming_error_before_first_chunk_retried() -> None:
     assert deltas == ["Привет, мир"]
     mock_sleep.assert_called_once_with(0.5)
 
-
 def test_streaming_error_after_first_chunk_not_retried() -> None:
     """Ошибка после первого чанка не повторяется — текст мог уйти в TTS."""
     scripted = ScriptedCompletions(
@@ -255,7 +230,6 @@ def test_streaming_error_after_first_chunk_not_retried() -> None:
     assert result is None
     assert scripted.calls == 1
     assert deltas == ["Прив"]  # фрагмент успел уйти в on_delta перед ошибкой
-
 
 def test_streaming_on_delta_no_duplicates() -> None:
     """Склеенный текст передаётся в on_delta ровно один раз."""
@@ -275,7 +249,6 @@ def test_streaming_on_delta_no_duplicates() -> None:
     assert deltas == ["Прив", "ет"]  # по одному на каждый фрагмент стрима
     assert scripted.calls == 1
 
-
 def test_streaming_empty_first_chunk_allows_retry() -> None:
     """Пустой первый chunk (без content/tool_calls) не блокирует retry."""
     # Сначала пустой chunk (choices есть, но delta без content и tool_calls),
@@ -293,7 +266,6 @@ def test_streaming_empty_first_chunk_allows_retry() -> None:
     assert scripted.calls == 2  # retry сработал несмотря на пустой chunk
     assert mock_sleep.call_args_list == [call(0.5)]
 
-
 def test_streaming_partial_then_error_returns_none() -> None:
     """Ошибка после получения первых delta: частичный ответ не возвращается."""
     scripted = ScriptedCompletions(
@@ -305,7 +277,6 @@ def test_streaming_partial_then_error_returns_none() -> None:
     assert result is None
     assert scripted.calls == 1
     assert deltas == ["Перв"]  # фрагмент ушёл в on_delta, но итог — None
-
 
 def test_cancel_during_tool_execution() -> None:
     """Отмена, сработавшая во время выполнения tool: tool запускается, но отмена игнорируется."""
@@ -321,7 +292,6 @@ def test_cancel_during_tool_execution() -> None:
         result = llm.ask("вычисли 2+2", cancel=cancel)
     # tool выполнился несмотря на отмену (текущее поведение)
     assert result == ("4", None)
-
 
 def test_streaming_tool_call_not_repeated() -> None:
     """Повтор запроса после ошибки до первого чанка — tool call один раз."""
@@ -343,7 +313,6 @@ def test_streaming_tool_call_not_repeated() -> None:
     assert scripted.calls == 2
     assert tool_mock.call_count == 1
 
-
 def test_streaming_retries_exhausted_returns_none() -> None:
     scripted = ScriptedCompletions([_status_error(503)] * 3)
     llm = _make_llm(scripted)
@@ -352,7 +321,6 @@ def test_streaming_retries_exhausted_returns_none() -> None:
     assert result is None
     assert scripted.calls == 3
     assert mock_sleep.call_args_list == [call(0.5), call(1.0)]
-
 
 def test_streaming_error_after_service_fragment_no_retry() -> None:
     """T8: служебный фрагмент «calcul» до обрыва — ни повтор, ни озвучка.
@@ -372,9 +340,7 @@ def test_streaming_error_after_service_fragment_no_retry() -> None:
     assert scripted.calls == 1  # повтор НЕ выполнен
     assert deltas == []  # служебный фрагмент не ушёл в on_delta
 
-
 # ── tool call в обычных запросах ─────────────────────────────────
-
 
 def test_tool_call_not_repeated_after_transient_error() -> None:
     """После повторного запроса tool call выполняется ровно один раз."""
@@ -388,9 +354,7 @@ def test_tool_call_not_repeated_after_transient_error() -> None:
     assert scripted.calls == 2
     assert tool_mock.call_count == 1
 
-
 # ── отмена ───────────────────────────────────────────────────────
-
 
 def test_cancel_during_backoff_stops_retries() -> None:
     scripted = ScriptedCompletions(
@@ -407,7 +371,6 @@ def test_cancel_during_backoff_stops_retries() -> None:
     mock_wait.assert_called_once_with(0.5)
     mock_sleep.assert_not_called()
 
-
 def test_cancel_during_streaming_backoff_stops_retries() -> None:
     scripted = ScriptedCompletions([_status_error(500), _stream_chunks("никогда")])
     llm = _make_llm(scripted)
@@ -421,7 +384,6 @@ def test_cancel_during_streaming_backoff_stops_retries() -> None:
     mock_wait.assert_called_once_with(0.5)
     mock_sleep.assert_not_called()
 
-
 def test_cancel_before_first_request() -> None:
     scripted = ScriptedCompletions([_text_response("не должен прийти")])
     llm = _make_llm(scripted)
@@ -433,7 +395,6 @@ def test_cancel_before_first_request() -> None:
     assert scripted.calls == 0  # ни одного HTTP-запроса
     tool_mock.assert_not_called()  # и никакого tool-вызова
 
-
 def test_cancel_before_first_streaming_request() -> None:
     scripted = ScriptedCompletions([_stream_chunks("не должен прийти")])
     llm = _make_llm(scripted)
@@ -442,7 +403,6 @@ def test_cancel_before_first_streaming_request() -> None:
     result = llm.ask("привет", on_delta=lambda _c: None, cancel=cancel)
     assert result is None
     assert scripted.calls == 0
-
 
 def test_no_tool_after_cancelled_request() -> None:
     """Отмена во время backoff: tool call отменённого запроса не выполняется."""
@@ -456,4 +416,5 @@ def test_no_tool_after_cancelled_request() -> None:
     assert result is None
     assert scripted.calls == 1
     tool_mock.assert_not_called()
-    return llm
+    # История не пополнилась: отменённый запрос ничего не записал.
+    assert len(llm.history) == 0

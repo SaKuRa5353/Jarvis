@@ -15,6 +15,11 @@
 Если действие не разрешено (низкая уверенность или недостаточная маржа) —
 возвращается ``fallback = True``: вызывается прежняя цепочка правил
 ``src/commands``.
+
+Паттерны для apps/web берутся из единого реестра src/commands/registry.py —
+добавление цели возможно без правки этого файла. Интенты со сложной логикой
+supports() (sensor.cpu, weather.*, web.search, hardware.info) описываются
+здесь вручную.
 """
 
 from __future__ import annotations
@@ -25,11 +30,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import config
+from src.command_registry import APPS, SITES
 from src.logger import get_logger
 from src.mathcore.bayes import NGRAM_BOUNDARY, NaiveBayes, decide, margin
 
 logger = get_logger(__name__)
-
 
 @dataclass(frozen=True)
 class Intent:
@@ -47,7 +52,6 @@ class Intent:
     patterns: tuple[str, ...]
     dangerous: bool
     handler: str | None
-
 
 @dataclass(frozen=True)
 class IntentResult:
@@ -67,34 +71,25 @@ class IntentResult:
     action_allowed: bool
     fallback: bool
 
-
 # Каталог интентов, собранный из фактического кода src/commands/*.py.
 # handler — ключ модуля из src/commands (apps/system/sensors/web/weather/hardware).
+# Паттерны apps/web — из реестра (registry.py), чтобы не дублировать данные.
 CATALOG: tuple[Intent, ...] = (
-    # ── Приложения (apps.py) ──
-    Intent("apps.explorer", ("проводник", "файлы", "документы", "папк"), True, "apps"),
-    Intent(
-        "apps.editor",
-        ("vscode", "вс код", "вс-код", "vs code", "visual studio", "вс студия", "код"),
-        True,
-        "apps",
-    ),
-    Intent("apps.browser", ("браузер", "brave", "брейв"), True, "apps"),
-    Intent("apps.terminal", ("терминал", "консоль", "konsole"), True, "apps"),
-    Intent("apps.telegram", ("телеграм", "telegram", "тг", "телега"), True, "apps"),
-    # ── Веб: открытие ссылок, поиск ──
-    Intent("web.vk", ("вк", "вконтакте", "вэ ка", "века", "vk", "в вк", "в контакте"), True, "web"),
-    Intent("web.youtube", ("ютуб", "youtube", "ютубе"), True, "web"),
-    Intent("web.music", ("музыка", "музыку"), True, "web"),
-    Intent("web.moodle", ("мудл",), True, "web"),
-    Intent("web.schedule", ("расписание",), True, "web"),
-    Intent(
-        "web.deepseek",
-        ("дипсик", "дипсика", "дип сик", "дикси", "deepseek", "deep sick", "депсик"),
-        True,
-        "web",
-    ),
-    Intent("web.mail", ("почта", "почту"), True, "web"),
+    # ── Приложения (apps.py) — паттерны из реестра ──
+    Intent("apps.explorer", APPS["проводник"].patterns, True, "apps"),
+    Intent("apps.editor", APPS["vscode"].patterns, True, "apps"),
+    Intent("apps.browser", APPS["браузер"].patterns, True, "apps"),
+    Intent("apps.terminal", APPS["терминал"].patterns, True, "apps"),
+    Intent("apps.telegram", APPS["telegram"].patterns, True, "apps"),
+    # ── Веб: открытие ссылок — паттерны из реестра ──
+    Intent("web.vk", SITES["vk"].patterns, True, "web"),
+    Intent("web.youtube", SITES["youtube"].patterns, True, "web"),
+    Intent("web.music", SITES["music"].patterns, True, "web"),
+    Intent("web.moodle", SITES["moodle"].patterns, True, "web"),
+    Intent("web.schedule", SITES["schedule"].patterns, True, "web"),
+    Intent("web.deepseek", SITES["deepseek"].patterns, True, "web"),
+    Intent("web.mail", SITES["mail"].patterns, True, "web"),
+    # ── Веб: поиск (сложная логика supports() — описан вручную) ──
     Intent(
         "web.search",
         (
@@ -236,8 +231,31 @@ CATALOG: tuple[Intent, ...] = (
         False,
         "hardware",
     ),
+    # ── Study-core: обучение и биография ──
+    Intent(
+        "study.brief_today",
+        ("какие пары сегодня", "бриф сегодня", "расписание сегодня", "пары сегодня"),
+        False,
+        "study",
+    ),
+    Intent(
+        "study.brief_tomorrow",
+        ("какие пары завтра", "бриф завтра", "расписание завтра", "пары завтра"),
+        False,
+        "study",
+    ),
+    Intent("study.debts_list", ("мои долги", "список долгов", "какие долги", "долги"), False, "study"),
+    Intent(
+        "study.bio_question",
+        ("вопрос дня", "задай вопрос", "био вопрос", "вопрос биографии"),
+        False,
+        "study",
+    ),
+    Intent("study.bio_weekly", ("недельная рефлексия", "рефлексия за неделю", "итоги недели"), False, "study"),
+    # Для изменения состояния — dangerous=True:
+    Intent("study.debt_add", ("добавь долг", "создай долг"), True, "study"),
+    Intent("study.debt_done", ("закрой долг", "долг выполнен"), True, "study"),
 )
-
 
 def fit_catalog(catalog: Sequence[Intent] = CATALOG) -> NaiveBayes:
     """Обучает классификатор на паттернах каталога."""
@@ -253,13 +271,11 @@ def fit_catalog(catalog: Sequence[Intent] = CATALOG) -> NaiveBayes:
     )
     return model.fit(samples)
 
-
 @lru_cache(maxsize=4)
 def _model(n_min: int, n_max: int) -> NaiveBayes:
     """Явно инициализирует модель для пары границ n-грамм: M = fit(CATALOG)."""
     samples = [(pattern, item.name) for item in CATALOG for pattern in item.patterns]
     return NaiveBayes(n_min=n_min, n_max=n_max).fit(samples)
-
 
 def supports(text: str, intent: Intent) -> bool:
     """Проверяет лексическую область команды: поддержка равна 0 или 1.
@@ -313,7 +329,10 @@ def supports(text: str, intent: Intent) -> bool:
 
     if intent.name == "hardware.info":
         # 1. ЖЕСТКИЙ ЗАПРЕТ: если есть слова про нагрев — это точно sensor.cpu, а не hardware.info
-        if any(w in normalized for w in ("температур", "нагрев", "перегрев", "градус", "жарит", "горяч", "греет")):
+        if any(
+            w in normalized
+            for w in ("температур", "нагрев", "перегрев", "градус", "жарит", "горяч", "греет")
+        ):
             return False
 
         # 2. Должно быть либо ключевое слово из паттернов + контекст,
@@ -369,7 +388,6 @@ def supports(text: str, intent: Intent) -> bool:
         if all(word in wrappers for word in remainder.split()):
             return True
     return False
-
 
 def classify(text: str) -> IntentResult:
     """Оценивает P(c|q, поддержка) и применяет пороги вероятности и маржи.

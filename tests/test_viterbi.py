@@ -8,6 +8,7 @@ import math
 from unittest.mock import Mock
 
 import numpy as np
+import itertools
 import pytest
 
 import config
@@ -173,8 +174,11 @@ def test_recorder_without_hardware(decoder: str, model: HMM, monkeypatch, tmp_pa
     monkeypatch.setattr(config, "VAD_DECODER", decoder)
     monkeypatch.setattr(config, "VAD_HMM_MODEL", str(path))
     monkeypatch.setattr(
-        vad, "SileroVAD", Mock(return_value=Mock(prob=Mock(side_effect=[0.99] * 3 + [0.01] * 3)))
-    )
+            vad, "SileroVAD",
+            Mock(return_value=Mock(prob=Mock(side_effect=itertools.chain(
+                [0.99] * 3, itertools.repeat(0.01)  # тишина не кончается
+            )))),
+        )
     monkeypatch.setattr(vad, "get_vosk_model", Mock(return_value=None))
     monkeypatch.setattr(
         vad,

@@ -24,6 +24,7 @@ from src.mathcore.viterbi import HMM
 from src.metrics import timed
 from src.silero_vad import SileroVAD
 from src.vosk_model import get_vosk_model, text_of
+from src.mathcore.viterbi import HMM, OnlineViterbi
 
 logger = get_logger("vad")
 KaldiRecognizer = None
@@ -78,7 +79,9 @@ class SpeechRecorder:
         speech_started = False
         silence_frames = 0
         speech_frames = 0
-        probabilities: list[float] = []
+        decoder: OnlineViterbi | None = (
+            OnlineViterbi(self.hmm) if self.hmm is not None else None
+        )
 
         min_silence_frames = int(VAD_MIN_SILENCE_SEC * self.sample_rate / self.frame)
         max_frames = int(VAD_MAX_RECORD_SEC * self.sample_rate / self.frame)
@@ -91,12 +94,10 @@ class SpeechRecorder:
             frame = self.sub.read(self.frame)
             rec.AcceptWaveform(frame.tobytes())
             prob = self.vad.prob(frame)
-            if self.hmm is not None:
-                probabilities.append(prob)
-                path, _ = self.hmm.viterbi(probabilities)
-                # Последнее состояние оптимального пути заменяет только решение
-                # о кадре; счётчики и критерии конца записи остаются прежними.
-                prob = float(path[-1])
+            if decoder is not None:
+                # Пошаговый Витерби: O(|S|²) на кадр вместо O(T·|S|²) —
+                # решение о кадре то же, что дал бы полный прогон.
+                prob = float(decoder.step(prob))
 
             if (prob == 1.0 if self.hmm is not None else prob > VAD_SPEECH_THRESHOLD):
                 speech_started = True
@@ -118,7 +119,8 @@ class SpeechRecorder:
 
         text = text_of(rec.FinalResult())
         if text:
-            logger.info("📝 Ты: %s", text)
+            logger.info("📝 Речь распознана")
+            logger.debug("📝 Распознанный текст: %s", text)
         else:
             logger.warning("❌ Не разобрал (пустой результат Vosk)")
 
