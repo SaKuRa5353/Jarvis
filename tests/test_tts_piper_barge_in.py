@@ -343,9 +343,13 @@ def test_D_stop_between_synthesis_and_playback_skips_playback() -> None:
 # ── Сценарий E: отмена пока OutputStream.write() заблокирован ──────────────
 
 
+@pytest.mark.hw
 def test_E_cancel_while_stream_write_blocked() -> None:
     """E: stop_speaking() не блокируется; callback (False) срабатывает только после
-    возврата из write(); abort()/close() вызываются воркером в finally-блоке."""
+    возврата из write(); abort()/close() вызываются воркером в finally-блоке.
+    Требует реального PulseAudio — на CI (без звукового сервера) deselect-ится
+    через -m "not hw".
+    """
     _drain_warmup()
     import sounddevice as sd
 
