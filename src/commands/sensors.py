@@ -8,7 +8,6 @@ import re
 import subprocess
 
 from config import SENSORS_CMD, SENSORS_TIMEOUT_SEC
-
 from src.logger import get_logger
 
 logger = get_logger("commands.sensors")

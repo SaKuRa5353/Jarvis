@@ -20,7 +20,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from src.crypto import get_age_encryptor
 
 from openai import (
     APIConnectionError,
@@ -45,6 +44,7 @@ from config import (
     MAX_HISTORY_MESSAGES,
     OLLAMA_BASE_URL,
 )
+from src.crypto import get_age_encryptor
 from src.llm_tools import SAFE_TOOL_FALLBACK, TOOLS, _is_literal_tool_text, execute_tool
 from src.logger import get_logger
 from src.metrics import timed

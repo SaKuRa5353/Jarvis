@@ -1,7 +1,8 @@
 """Проверка STT через Vosk (офлайн, без интернета)."""
 
-import sounddevice as sd
 import numpy as np
+import sounddevice as sd
+
 from config import DEVICE, SAMPLE_RATE  # noqa: E402
 from src.stt import VoskSTT
 

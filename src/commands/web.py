@@ -1,9 +1,7 @@
 import re
-
 from urllib.parse import quote
 
 from src.commands.utils import open_url
-
 
 QUICK_LINKS = {
     "мудл": "https://moodle2.petrsu.ru/",
@@ -98,10 +96,9 @@ def _try_quick_link(text: str):
     # 1. Проверяем контекстные переопределения («на ютубе», «в вк» и т.п.)
     #    Они имеют приоритет над обычными ключевыми словами.
     for ctx_pattern, override_keyword in _CONTEXT_OVERRIDES:
-        if ctx_pattern in text:
-            if override_keyword in QUICK_LINKS:
-                url = QUICK_LINKS[override_keyword]
-                return f"Открываю {override_keyword}", lambda u=url: open_url(u), "opening"
+        if ctx_pattern in text and override_keyword in QUICK_LINKS:
+            url = QUICK_LINKS[override_keyword]
+            return f"Открываю {override_keyword}", lambda u=url: open_url(u), "opening"
 
     # 2. Обычное быстрое сопоставление ссылок
     for keyword, url in QUICK_LINKS.items():

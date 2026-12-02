@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.commands import study
+
 
 class FakeMic:
     """Мик с эмуляцией state machine для тестов pause/resume.
@@ -51,14 +53,13 @@ class FakeMic:
 
 
 def _call_try(text):
-    with patch("src.commands.study._run_study_script", return_value=("out", None)):
-        with patch("src.commands.study.subprocess.Popen"):
-            with patch("src.commands.study._get_schedule_markdown", return_value="sched"):
-                with patch("src.commands.study._open_in_obsidian", return_value="opened"):
-                    from src.commands.study import try_handle
-                    return try_handle(text)
-
-
+   with (
+        patch("src.commands.study._run_study_script", return_value=("out", None)),
+        patch("src.commands.study.subprocess.Popen"),
+        patch("src.commands.study._get_schedule_markdown", return_value="sched"),
+        patch("src.commands.study._open_in_obsidian", return_value="opened"),
+    ):
+        return study.try_handle(text)
 class TestStudyRouting:
     @pytest.mark.parametrize("cmd,phrase", [
         ("какие пары сегодня", "brief"),
@@ -83,6 +84,7 @@ class TestStudyRouting:
 
     def test_weekly_not_in_run_bio_gui_sync(self):
         import inspect
+
         from src.commands.study import run_bio_gui_sync
         assert "недельная" not in inspect.getsource(run_bio_gui_sync)
 

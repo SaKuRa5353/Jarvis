@@ -1,11 +1,9 @@
 """Age encryption for biography files."""
 from __future__ import annotations
 
-import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from config import AGE_KEY_PATH
 
@@ -16,7 +14,7 @@ class AgeEncryptor:
     def __init__(self, key_path: Path):
         self.key_path = key_path
         self.key_path.parent.mkdir(parents=True, exist_ok=True)
-        self._public_key: Optional[str] = None
+        self._public_key: str | None = None
 
     def _get_public_key(self) -> str:
         """Get or generate age key pair and return public key."""
@@ -39,7 +37,7 @@ class AgeEncryptor:
         self._public_key = result.stdout.strip()
         return self._public_key
 
-    def encrypt_file(self, input_path: Path, output_path: Optional[Path] = None) -> Path:
+    def encrypt_file(self, input_path: Path, output_path: Path | None = None) -> Path:
         """Encrypt file with age using public key. Returns output path."""
         if output_path is None:
             output_path = input_path.with_suffix(input_path.suffix + ".age")
@@ -54,7 +52,7 @@ class AgeEncryptor:
         input_path.unlink(missing_ok=True)
         return output_path
 
-    def decrypt_file(self, input_path: Path, output_path: Optional[Path] = None) -> Path:
+    def decrypt_file(self, input_path: Path, output_path: Path | None = None) -> Path:
         """Decrypt file with age using private key. Returns output path."""
         if output_path is None:
             if input_path.suffix == ".age":
@@ -82,7 +80,7 @@ class AgeEncryptor:
 
 
 # Singleton instance
-_age_encryptor: Optional[AgeEncryptor] = None
+_age_encryptor: AgeEncryptor | None = None
 
 
 def get_age_encryptor() -> AgeEncryptor:

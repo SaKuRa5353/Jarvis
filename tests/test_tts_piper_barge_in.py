@@ -35,7 +35,6 @@ import pytest
 import src.tts_piper as tts
 from src.tts_piper import _PiperJob
 
-
 # ── Фейки для subprocess.Popen и sounddevice.OutputStream ──────────────────
 
 

@@ -60,7 +60,7 @@ tts = SileroTTS(
 
 print(f"Генерация {len(PHRASES)} фраз в {OUTPUT_DIR}...")
 
-for key, text, note in PHRASES:
+for key, text, _note in PHRASES:
     wav = OUTPUT_DIR / f"{key}.wav"
     tts.tts(text, str(wav))
     size_kb = wav.stat().st_size // 1024

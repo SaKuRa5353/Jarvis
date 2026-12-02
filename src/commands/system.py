@@ -5,7 +5,6 @@ from pathlib import Path
 
 from src.commands.utils import plural, run
 
-
 SCREENSHOT_DIR = Path.home() / "Pictures" / "Screenshots"
 
 MONTHS_GENITIVE = [

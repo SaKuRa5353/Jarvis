@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 import config
-from src.commands import apps, hardware, sensors, system, study, weather, web
+from src.commands import apps, hardware, sensors, study, system, weather, web
 from src.intent import CATALOG, classify, supports
 from src.llm import JarvisLLM
 from src.logger import get_logger

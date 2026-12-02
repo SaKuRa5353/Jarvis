@@ -6,7 +6,6 @@ import vosk
 
 import config
 
-
 vosk.SetLogLevel(-1)
 model = vosk.Model("models/vosk")
 recognizer = vosk.KaldiRecognizer(model, config.SAMPLE_RATE)

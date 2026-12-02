@@ -16,6 +16,7 @@ import contextlib
 import queue
 import re
 import threading
+from enum import Enum, auto
 from typing import Any
 
 import numpy as np
@@ -311,7 +312,7 @@ def input_paused() -> bool:
 class BroadcastBuffer:
     """Холдит скользящее окно блоков аудио, раздавая копии подписчикам."""
 
-    def __init__(self, maxlen: int = 1000, mic: "Microphone | None" = None):
+    def __init__(self, maxlen: int = 1000, mic: Microphone | None = None):
         self._buffer: collections.deque[bytes] = collections.deque(maxlen=maxlen)
         self._subscribers: list[Subscriber] = []
         self._lock = threading.Lock()
@@ -335,7 +336,7 @@ class BroadcastBuffer:
         for sub in subs:
             sub._offer(block)
 
-    def subscribe(self, maxsize: int = 100) -> "Subscriber":
+    def subscribe(self, maxsize: int = 100) -> Subscriber:
         """Возвращает подписчика, который можно читать как старый mic.read()."""
         sub = Subscriber(self, maxsize)
         with self._lock:
@@ -345,7 +346,7 @@ class BroadcastBuffer:
             sub._offer(block)
         return sub
 
-    def unsubscribe(self, sub: "Subscriber") -> None:
+    def unsubscribe(self, sub: Subscriber) -> None:
         """Отписывает подписчика от буфера."""
         with self._lock:
             if sub in self._subscribers:
@@ -451,8 +452,6 @@ class Subscriber:
 class MicrophoneError(RuntimeError):
     """Микрофон умер (устройство пропало, поток упал)."""
 
-from enum import Enum, auto
-
 class _MicState(Enum):
     RUNNING = auto()
     STOPPED_CLEAN = auto()   # stop() завершился, поток joined
@@ -484,7 +483,7 @@ class Microphone:
 
     # ──────────────────── ЖИЗНЕННЫЙ ЦИКЛ ────────────────────
 
-    def start(self) -> "Microphone":
+    def start(self) -> Microphone:
         """Открывает поток и запускает фоновый читатель.
 
         Raises:
@@ -617,7 +616,7 @@ class Microphone:
         """True, если микрофон в состоянии ошибки."""
         return self._state is _MicState.ERROR
 
-    def __enter__(self) -> "Microphone":
+    def __enter__(self) -> Microphone:
         return self.start()
 
     def __exit__(self, *args: object) -> None:

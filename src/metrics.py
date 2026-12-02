@@ -22,8 +22,8 @@ import functools
 import logging
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
-from typing import Callable, Dict, Optional
+from collections.abc import Callable
+from dataclasses import dataclass
 
 logger = logging.getLogger("metrics")
 
@@ -46,7 +46,7 @@ class MetricsRegistry:
     """Реестр всех метрик приложения."""
 
     def __init__(self) -> None:
-        self._metrics: Dict[str, MetricEntry] = defaultdict(MetricEntry)
+        self._metrics: dict[str, MetricEntry] = defaultdict(MetricEntry)
 
     def record(self, name: str, duration: float) -> None:
         """Записывает время выполнения для метрики."""
@@ -98,7 +98,7 @@ class MetricsRegistry:
 metrics = MetricsRegistry()
 
 
-def timed(name: Optional[str] = None):
+def timed(name: str | None = None):
     """Декоратор для измерения времени выполнения функции.
 
     Записывает метрику в глобальный реестр `metrics`.
@@ -132,7 +132,7 @@ def timed(name: Optional[str] = None):
     return decorator
 
 
-def count_calls(name: Optional[str] = None):
+def count_calls(name: str | None = None):
     """Декоратор для подсчёта вызовов функции (без измерения времени).
 
     Полезен для подсчёта количества вызовов LLM, TTS, API и т.п.

@@ -19,8 +19,9 @@ def test_known_phrases_have_wav():
 
 
 def test_resolve_phrase_key_off():
-    import config
     from unittest.mock import patch
+
+    import config
 
     with patch.object(config, "CONFIRM_SOUND", "off"):
         assert resolve_phrase_key("welcome") is None

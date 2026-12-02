@@ -10,8 +10,7 @@
 import logging
 import os
 import sys
-from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
-
+from logging.handlers import RotatingFileHandler
 
 from config import (
     LOG_BACKUP_COUNT,

@@ -8,7 +8,6 @@ import math
 from unittest.mock import Mock
 
 import numpy as np
-import itertools
 import pytest
 
 import config

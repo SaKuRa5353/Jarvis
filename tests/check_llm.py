@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Диагностика LLM: почему content пустой и сколько длится ответ.
 
     python tests/check_llm.py

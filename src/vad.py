@@ -20,11 +20,10 @@ from config import (
 )
 from src.audio import Subscriber
 from src.logger import get_logger
-from src.mathcore.viterbi import HMM
+from src.mathcore.viterbi import HMM, OnlineViterbi
 from src.metrics import timed
 from src.silero_vad import SileroVAD
 from src.vosk_model import get_vosk_model, text_of
-from src.mathcore.viterbi import HMM, OnlineViterbi
 
 logger = get_logger("vad")
 KaldiRecognizer = None

@@ -9,7 +9,6 @@ KWin DBus при каждом запросе.
 
 import subprocess
 import time
-from typing import Optional
 
 from config import (
     KDTOOL_PATH,
@@ -17,7 +16,6 @@ from config import (
     WINDOW_CONTEXT_ENABLED,
     WINDOW_CONTEXT_TIMEOUT,
 )
-
 from src.logger import get_logger
 
 logger = get_logger("window_context")

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import src.audio as audio_module
-from src.audio import BroadcastBuffer, Subscriber
+from src.audio import BroadcastBuffer
 
 
 @pytest.fixture(autouse=True)

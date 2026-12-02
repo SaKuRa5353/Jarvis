@@ -39,8 +39,8 @@ def test_reduced_map_contents() -> None:
 
 
 def test_soft_and_sibilant_sets() -> None:
-    assert SOFT_SIGNS == frozenset(("ь", "ъ"))
-    assert SIBILANTS == frozenset(("ш", "ж", "ч", "щ"))
+    assert frozenset(("ь", "ъ")) == SOFT_SIGNS
+    assert frozenset(("ш", "ж", "ч", "щ")) == SIBILANTS
     assert ASSIMILATE == {"с": "ш", "з": "ж"}
 
 

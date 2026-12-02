@@ -5,20 +5,22 @@
 """
 from __future__ import annotations
 
-import subprocess
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+
+from src.commands import study
 
 
 def _call_try_handle(text: str):
     """Вызывает study.try_handle с моками внешних зависимостей."""
-    with patch("src.commands.study._run_study_script", return_value=("stdout_text", None)):
-        with patch("src.commands.study.subprocess.Popen"):
-            with patch("src.commands.study._get_schedule_markdown", return_value="sched"):
-                with patch("src.commands.study._open_in_obsidian", return_value="opened"):
-                    from src.commands.study import try_handle
-                    return try_handle(text)
+    with (
+        patch("src.commands.study._run_study_script", return_value=("stdout_text", None)),
+        patch("src.commands.study.subprocess.Popen"),
+        patch("src.commands.study._get_schedule_markdown", return_value="sched"),
+        patch("src.commands.study._open_in_obsidian", return_value="opened"),
+    ):
+        return study.try_handle(text)
 
 
 # ── Брифы ──
@@ -106,6 +108,7 @@ class TestStructureIntegrity:
     def test_run_bio_gui_sync_does_not_contain_weekly(self):
         """run_bio_gui_sync не должен содержать ветку недельной рефлексии."""
         import inspect
+
         from src.commands.study import run_bio_gui_sync
         source = inspect.getsource(run_bio_gui_sync)
         assert "недельная рефлексия" not in source
@@ -113,6 +116,7 @@ class TestStructureIntegrity:
     def test_try_handle_contains_all_branches(self):
         """try_handle содержит все ветки."""
         import inspect
+
         from src.commands.study import try_handle
         source = inspect.getsource(try_handle)
         for phrase in [

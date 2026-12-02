@@ -95,7 +95,6 @@ def test_claim_prevents_reentry_while_worker_running():
 def test_claim_creates_marker_file(tmp_path):
     """Успешный claim создаёт файл-маркер, который переживает перезапуск."""
     assert bs._claim_brief(bs._evening_done, "evening") is True
-    marker = tmp_path / "evening_2026-12-02.done"
     # Дата подставляется динамически — проверяем по маске
     markers = list(tmp_path.glob("evening_*.done"))
     assert len(markers) == 1

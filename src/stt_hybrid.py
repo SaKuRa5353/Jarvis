@@ -4,10 +4,8 @@ from __future__ import annotations
 import tempfile
 import wave
 from pathlib import Path
-from typing import Optional, Tuple
 
 import numpy as np
-import sounddevice as sd
 from faster_whisper import WhisperModel
 
 # Vosk (existing) - import from your current stt.py
@@ -18,7 +16,7 @@ except ImportError:
     record_audio = None
 
 # Whisper model (singleton)
-_whisper_model: Optional[WhisperModel] = None
+_whisper_model: WhisperModel | None = None
 _whisper_lock = __import__("threading").Lock()
 
 
@@ -42,7 +40,7 @@ def record_and_transcribe(
     max_duration: float = 30.0,
     vad_threshold: float = 0.02,
     use_whisper: bool = False
-) -> Tuple[Optional[np.ndarray], Optional[str]]:
+) -> tuple[np.ndarray | None, str | None]:
     """
     Record audio and transcribe.
     If use_whisper=True or duration > 10s -> Whisper, else Vosk.

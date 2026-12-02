@@ -114,7 +114,7 @@ def test_streaming_regular_calculate_word_not_filtered() -> None:
     text = "Чтобы calculate значение, нужно сначала разобраться."
     llm = _make_streaming_llm(_text_stream([text]))
     deltas: list[str] = []
-    result = llm.ask("объясни", on_delta=deltas.append)
+    llm.ask("объясни", on_delta=deltas.append)
     assert "".join(deltas) == text  # ничего не потеряно, слово на месте
     assert "calculate" in "".join(deltas)
 

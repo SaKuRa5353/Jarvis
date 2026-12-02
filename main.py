@@ -8,11 +8,12 @@ JARVIS_LOG_LEVEL=DEBUG python main.py — подробный лог в конс�
 """
 
 import sys
+import contextlib  # noqa: E402
 import warnings
 
 warnings.filterwarnings("ignore", category=UserWarning, module="onnxruntime")
 
-from src.logger import setup_logging
+from src.logger import setup_logging  # noqa: E402 — тяжёлые импорты после разбора аргументов
 
 setup_logging()
 
@@ -30,7 +31,7 @@ def _main() -> int:
     from src.metrics import metrics
 
     def _final_report():
-        try:
+        with contextlib.suppress(Exception):
             metrics.log_report(reset=False)
         except Exception:
             pass

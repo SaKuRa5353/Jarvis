@@ -51,7 +51,7 @@ for name, got, want in CASES:
     mark = "OK " if got == want else "FAIL"
     if got != want:
         ok = False
-    print("  [%s] %s: got=%s want=%s" % (mark, name, got, want))
+    print(f" [{mark}] {name}: got={got} want={want}")
 
 print("")
 print("=== Phrase classification ===")
@@ -72,14 +72,14 @@ for text, want in PHRASES:
     mark = "OK " if got == want else "FAIL"
     if got != want:
         ok = False
-    print("  [%s] %-42s -> %s (want %s)" % (mark, repr(text), got, want))
+print(f"  [{mark}] {repr(text):<42} -> {got} (want {want})")
 
 print("")
 print("=== Live read ===")
 temp = get_cpu_temp()
-print("  get_cpu_temp() = %s" % temp)
+print(f"  get_cpu_temp() = {temp}")
 if temp is not None:
-    print("  Otvet: %s" % _describe_cpu_temp(temp))
+    print(f"  Otvet: {_describe_cpu_temp(temp)}")
 
 print("")
 print("VSYO ZELYONOYE" if ok else "EST PADENIYA")

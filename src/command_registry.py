@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-
 # ── Сайты: ключ → (url, фраза для озвучки, триггеры для Байеса) ──
 
 @dataclass(frozen=True)

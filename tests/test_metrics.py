@@ -1,6 +1,6 @@
 """Unit-тесты реестра метрик."""
 
-from src.metrics import MetricsRegistry, count_calls, metrics, timed
+from src.metrics import count_calls, metrics, timed
 
 
 def test_timed_runs_and_reports():

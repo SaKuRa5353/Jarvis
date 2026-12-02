@@ -3,25 +3,23 @@ from __future__ import annotations
 
 import os
 import queue
-import sys
 import threading
-from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, pyqtSlot
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
-    QHBoxLayout,
     QWidget,
 )
 
 # Thread-safe request queue
-_request_queue: queue.Queue[tuple[str, queue.Queue[Optional[str]]]] = queue.Queue()
+_request_queue: queue.Queue[tuple[str, queue.Queue[str | None]]] = queue.Queue()
 _processing = False
 
 
@@ -41,15 +39,13 @@ class _DialogProcessor(QObject):
                 _processing = True
                 dialog = BioDialog(question)
                 
-                def on_submitted(text: str):
-                    result_queue.put(text)
-                    dialog.close()
-                    _processing = False
-                
-                def on_cancelled():
-                    result_queue.put(None)
-                    dialog.close()
-                    _processing = False
+                def on_submitted(text: str, rq=result_queue, dlg=dialog):
+                    rq.put(text)
+                    dlg.close()
+
+                def on_cancelled(rq=result_queue, dlg=dialog):
+                    rq.put(None)
+                    dlg.close()
                 
                 dialog.answer_submitted.connect(on_submitted)
                 dialog.answer_cancelled.connect(on_cancelled)
@@ -66,7 +62,7 @@ class _DialogProcessor(QObject):
 
 
 # Global processor instance (created in main thread)
-_processor: Optional[_DialogProcessor] = None
+_processor: _DialogProcessor | None = None
 
 
 def _ensure_processor():
@@ -82,25 +78,23 @@ def _is_gui_available() -> bool:
     if os.environ.get("DISPLAY"):
         return True
     # Also check WAYLAND_DISPLAY
-    if os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    return False
+    return bool(os.environ.get("WAYLAND_DISPLAY"))
 
 
-def _headless_voice_input(question: str) -> Optional[str]:
+def _headless_voice_input(question: str) -> str | None:
     """Fallback: record voice answer using sounddevice + Vosk STT."""
-    import time
     import json as json_mod
 
     try:
-        import sounddevice as sd
         import numpy as np
+        import sounddevice as sd
     except ImportError:
         print("[Bio] sounddevice не установлен — голосовой ввод недоступен")
         return None
 
     try:
-        from vosk import Model, KaldiRecognizer
+        from vosk import KaldiRecognizer, Model
+
         from config import SAMPLE_RATE, VOSK_MODEL
     except ImportError:
         print("[Bio] vosk не установлен — голосовой ввод недоступен")
@@ -175,12 +169,11 @@ def _headless_voice_input(question: str) -> Optional[str]:
     if answer:
         print(f"✅ Распознано: {answer}")
         return answer
-    else:
-        print("❌ Не расслышал ответ")
-        return None
+    print("❌ Не расслышал ответ")
+    return None
 
 
-def show_bio_dialog(question: str) -> Optional[str]:
+def show_bio_dialog(question: str) -> str | None:
     """
     Show bio dialog and return answer or None if cancelled.
     Thread-safe: can be called from any thread.
@@ -190,7 +183,7 @@ def show_bio_dialog(question: str) -> Optional[str]:
     # Try GUI first
     if _is_gui_available():
         _ensure_processor()
-        result_queue: queue.Queue[Optional[str]] = queue.Queue()
+        result_queue: queue.Queue[str | None] = queue.Queue()
         _request_queue.put((question, result_queue))
 
         # Wake up main thread to process request
@@ -212,7 +205,7 @@ class BioDialog(QDialog):
     answer_submitted = pyqtSignal(str)
     answer_cancelled = pyqtSignal()
 
-    def __init__(self, question: str, parent: Optional[QWidget] = None):
+    def __init__(self, question: str, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("Jarvis — Био-вопрос")
         self.setModal(True)
