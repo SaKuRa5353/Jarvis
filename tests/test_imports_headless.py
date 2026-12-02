@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 
 def test_voice_modules_import_without_runtime_dependencies() -> None:
@@ -198,32 +199,53 @@ def test_env_bool_parses_use_tts_values(monkeypatch) -> None:
     assert _env_bool("USE_TTS", True) is True
 
 
-def test_config_use_tts_reflects_environment() -> None:
-    """USE_TTS из окружения отражается в config при импорте."""
-    def _run(code: str) -> str:
-        # Убираем .env влияние для теста, чтобы проверять только чистые состояния
+def test_config_use_tts_reflects_environment(tmp_path, monkeypatch) -> None:
+    """USE_TTS из окружения отражается в config при импорте.
+
+    Явные значения окружения проверяются в чистом каталоге без .env —
+    чтобы тест не зависел от локальных настроек (в CI .env нет).
+    Случай «переменная не задана» проверяется отдельно: без .env
+    безопасный дефолт — False.
+    """
+    def _run(code: str, cwd: Path) -> str:
         env = os.environ.copy()
-        # Но .env всё равно может подхватиться в subprocess.
-        # Поэтому мы просто подстраиваемся под то, что в .env USE_TTS=1.
-        result = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True, env=env)
+        env.pop("USE_TTS", None)
+        # config.py лежит в корне проекта — добавляем его в путь,
+        # иначе subprocess в пустом tmp-каталоге не найдёт модуль.
+        project_root = Path(__file__).resolve().parent.parent
+        env["PYTHONPATH"] = str(project_root) + os.pathsep + env.get("PYTHONPATH", "")
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            check=False, capture_output=True, text=True, env=env, cwd=cwd,
+        )
         assert result.returncode == 0, result.stderr
         return result.stdout
 
-    cases = [
-        ("os.environ.pop('USE_TTS', None)", True),  # в .env USE_TTS=1
+    # Явные значения — детерминированы независимо от .env,
+    # потому что переменная окружения имеет приоритет над dotenv.
+    explicit_cases = [
         ("os.environ['USE_TTS'] = '0'", False),
         ("os.environ['USE_TTS'] = 'true'", True),
         ("os.environ['USE_TTS'] = 'on'", True),
         ("os.environ['USE_TTS'] = 'off'", False),
     ]
-    for env_line, expected in cases:
+    for env_line, expected in explicit_cases:
         code = (
             "import os\n"
             f"{env_line}\n"
             "import config\n"
             f"assert config.USE_TTS is {expected}, f'USE_TTS={{config.USE_TTS!r}}'\n"
         )
-        _run(code)
+        _run(code, tmp_path)
+
+    # Переменная не задана и .env нет → безопасный дефолт False
+    code = (
+        "import os\n"
+        "os.environ.pop('USE_TTS', None)\n"
+        "import config\n"
+        "assert config.USE_TTS is False, f'USE_TTS={config.USE_TTS!r}'\n"
+    )
+    _run(code, tmp_path)
 
 
 def test_entrypoint_import_chain_headless() -> None:
