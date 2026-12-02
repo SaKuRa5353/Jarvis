@@ -7,8 +7,8 @@
 JARVIS_LOG_LEVEL=DEBUG python main.py — подробный лог в консоль.
 """
 
-import sys
 import contextlib  # noqa: E402
+import sys
 import warnings
 
 warnings.filterwarnings("ignore", category=UserWarning, module="onnxruntime")
@@ -33,8 +33,6 @@ def _main() -> int:
     def _final_report():
         with contextlib.suppress(Exception):
             metrics.log_report(reset=False)
-        except Exception:
-            pass
 
     # Отчёт метрик при любом выходе, включая SIGTERM от systemd.
     atexit.register(_final_report)
