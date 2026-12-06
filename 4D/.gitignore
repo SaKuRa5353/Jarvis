@@ -1,0 +1,11 @@
+# Сборка и кэши
+build/
+.gradle/
+local.properties
+
+# Настройки IDE
+.idea/
+
+# Секреты (на всякий случай)
+*.env
+
